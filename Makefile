@@ -27,7 +27,7 @@ K8S_PROFILE := ucenik
 KUBECTL := kubectl --context $(K8S_PROFILE)
 FRONTEND_PUBLIC_API_URL := http://api.ucenik.localhost:8080
 
-.PHONY: k8s-up k8s-build k8s-secrets k8s-apply k8s-set-version k8s-deploy k8s-status k8s-forward k8s-down k8s-delete
+.PHONY: k8s-up k8s-build k8s-apply k8s-set-version k8s-deploy k8s-status k8s-forward k8s-down k8s-delete
 
 k8s-up:
 	minikube start -p $(K8S_PROFILE) --driver=docker --container-runtime=docker \
@@ -40,10 +40,9 @@ k8s-build:
 		docker build -t ucenik-frontend:local \
 			--build-arg NEXT_PUBLIC_API_URL=$(FRONTEND_PUBLIC_API_URL) frontend
 
-k8s-secrets:
-	./scripts/k8s-local-secrets.sh
-
-k8s-apply: k8s-secrets
+# Needs the overlay's two gitignored secret files in place (secrets.env,
+# ghcr-dockerconfig.json) - they're provisioned by hand, see k8s/README.md.
+k8s-apply:
 	$(KUBECTL) apply -k k8s/overlays/local
 
 # Deploy a release that CI has already published to GHCR (deploy.yml tags

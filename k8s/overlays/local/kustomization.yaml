@@ -33,9 +33,9 @@ configMapGenerator:
       - ENVIRONMENT=development # enables /docs on the API
       - FRONTEND_URL=http://ucenik.localhost:8080
 
-# Reads k8s/overlays/local/secrets.env (gitignored, created by
-# `make k8s-secrets` from secrets.env.example). Like the ConfigMap, the name
-# gets a content hash, so changing a secret rolls the pods that use it.
+# Reads k8s/overlays/local/secrets.env (gitignored, provisioned by hand from
+# secrets.env.example). Like the ConfigMap, the name gets a content hash, so
+# changing a secret rolls the pods that use it.
 secretGenerator:
   - name: ucenik-secrets
     envs:
@@ -43,8 +43,8 @@ secretGenerator:
   # Registry login for pulling our private GHCR images. base adds
   # `imagePullSecrets: [ghcr-secret]` to every Deployment, and kustomize
   # rewrites that reference to the hashed name generated here.
-  # ghcr-dockerconfig.json is gitignored and built from GHCR_KEY in
-  # secrets.env by `make k8s-secrets` (scripts/k8s-local-secrets.sh).
+  # ghcr-dockerconfig.json is gitignored and provisioned by hand (format:
+  # ghcr-dockerconfig.json.example, how to create it: k8s/README.md).
   - name: ghcr-secret
     type: kubernetes.io/dockerconfigjson
     files:

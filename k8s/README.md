@@ -39,22 +39,22 @@ kubectl kustomize k8s/overlays/local | less
 Needs Docker and minikube. The cluster takes 8GB RAM / 6 CPUs - mostly for the
 embedding service (BGE-M3 alone is ~2.5GB).
 
-The app images are pulled from GHCR (`ghcr.io/danilokujacic/ucenik` and
-`ucenik-frontend`), which are private, so you need a GitHub token with the
-`read:packages` scope (GitHub → Settings → Developer settings → Personal
-access tokens).
+Before the first apply, two gitignored files must be in
+`k8s/overlays/local/` - nothing in the repo creates them (see
+[Configuration and secrets](#configuration-and-secrets)):
+
+- `secrets.env` - app credentials
+- `ghcr-dockerconfig.json` - the login for pulling our private GHCR images
 
 ```bash
 make k8s-up        # 1. start a minikube cluster (profile "ucenik") with Calico + ingress-nginx
-make k8s-secrets   # 2. create overlays/local/secrets.env, then put your token in it: GHCR_KEY=ghp_...
-make k8s-apply     # 3. build the pull secret from GHCR_KEY, then apply the local overlay
-make k8s-status    # 4. watch pods until everything is Running and READY 1/1
-make k8s-forward   # 5. (leave running) expose the ingress on localhost:8080
+make k8s-apply     # 2. apply the local overlay
+make k8s-status    # 3. watch pods until everything is Running and READY 1/1
+make k8s-forward   # 4. (leave running) expose the ingress on localhost:8080
 ```
 
-Step 2 stops with `GHCR_KEY is empty` until the token is set - that's
-expected on a fresh checkout. If the root `.env` has a `GHCR_KEY=` line, it is
-copied over for you.
+If a file is missing, step 2 fails before touching the cluster, with
+`... secrets.env: no such file or directory`.
 
 Then open:
 
@@ -155,6 +155,17 @@ Two sources, both injected as environment variables (the same names as
 |---|---|---|
 | Non-secret settings | `configMapGenerator` in `base/kustomization.yaml`, overridden per overlay | `REDIS_URL=redis://redis:6379` |
 | Secrets | `overlays/local/secrets.env` -> `secretGenerator` | `JWT_SECRET`, `MONGO_PASSWORD`, `GROQ_API_KEY` |
+| Image pull login | `overlays/local/ghcr-dockerconfig.json` -> `secretGenerator` | see below |
+
+Both files are gitignored and provisioned by hand on each machine (they live
+at that same path on the VPS). For a new machine, start from the committed
+templates:
+
+```bash
+cd k8s/overlays/local
+cp secrets.env.example secrets.env   # replace each change-me, e.g. with: openssl rand -hex 24
+chmod 600 secrets.env
+```
 
 - Each pod gets **only the secret keys it uses** (e.g. only `llm-proxy` gets
   `GROQ_API_KEY`), listed one by one under `env:`.
@@ -174,21 +185,27 @@ To add an LLM key: put `GROQ_API_KEY=...` (or `HF_API_KEY`) in
 
 The cluster logs in to GHCR with a Secret of type
 `kubernetes.io/dockerconfigjson`. base adds `imagePullSecrets: [ghcr-secret]`
-to every Deployment; the overlay generates the Secret itself:
+to every Deployment; the overlay's `secretGenerator` builds the Secret from
+`ghcr-dockerconfig.json` and kustomize renames the Deployments' reference to
+the hashed name (`ghcr-secret-<hash>`).
 
-```
-GHCR_KEY in secrets.env
-  -> scripts/k8s-local-secrets.sh (run by make k8s-secrets / k8s-apply) writes
-     overlays/local/ghcr-dockerconfig.json:
-       {"auths":{"ghcr.io":{"auth": base64("danilokujacic:<token>")}}}
-  -> secretGenerator in overlays/local/kustomization.yaml
-     -> Secret ghcr-secret-<hash>; kustomize renames the Deployments'
-        imagePullSecrets reference to match
+The file is Docker's login format,
+`{"auths":{"ghcr.io":{"username":…,"password":…,"auth":base64("user:token")}}}`.
+kubectl can write it for you from a GitHub token with the `read:packages`
+scope (`read -s` keeps the token out of your shell history):
+
+```bash
+read -rsp 'GHCR token: ' GHCR_KEY; echo
+kubectl create secret docker-registry x \
+  --docker-server=ghcr.io --docker-username=danilokujacic --docker-password="$GHCR_KEY" \
+  --dry-run=client -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d \
+  > k8s/overlays/local/ghcr-dockerconfig.json
+chmod 600 k8s/overlays/local/ghcr-dockerconfig.json
+unset GHCR_KEY
 ```
 
-The script builds the JSON because kustomize can only copy files, not compute
-the base64 `auth` value. `GHCR_KEY` also ends up in `ucenik-secrets`, but no
-pod references it. New token: edit `GHCR_KEY`, `make k8s-apply`.
+(`--dry-run=client` only prints the Secret; nothing is sent to the cluster.)
+New token: rewrite the file, `make k8s-apply`.
 
 **Don't change `MONGO_PASSWORD` after the first start.** Mongo only reads it
 when its data volume is empty, so changing it later locks the app out. To
