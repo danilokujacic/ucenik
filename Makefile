@@ -27,7 +27,7 @@ K8S_PROFILE := ucenik
 KUBECTL := kubectl --context $(K8S_PROFILE)
 FRONTEND_PUBLIC_API_URL := http://api.ucenik.localhost:8080
 
-.PHONY: k8s-up k8s-build k8s-secrets k8s-apply k8s-status k8s-forward k8s-down k8s-delete
+.PHONY: k8s-up k8s-build k8s-secrets k8s-apply k8s-set-version k8s-deploy k8s-status k8s-forward k8s-down k8s-delete
 
 k8s-up:
 	minikube start -p $(K8S_PROFILE) --driver=docker --container-runtime=docker \
@@ -45,6 +45,24 @@ k8s-secrets:
 
 k8s-apply: k8s-secrets
 	$(KUBECTL) apply -k k8s/overlays/local
+
+# Deploy a release that CI has already published to GHCR (deploy.yml tags
+# both images when you push a git tag):  make k8s-deploy VERSION=1.4.0
+# The new tag lands in the Deployments' pod template, and that change is what
+# makes Kubernetes roll the pods - no `rollout restart` needed.
+OVERLAY ?= local
+K8S_DEPLOYMENTS := api worker llm-proxy embedding-service frontend
+
+# Writes VERSION into both images' newTag in the overlay (the file then says
+# what is deployed). Quoted so YAML can't read e.g. 1.10 as the number 1.1.
+k8s-set-version:
+	@test -n "$(VERSION)" || { echo "usage: make $(MAKECMDGOALS) VERSION=1.4.0" >&2; exit 1; }
+	sed -i -E 's/^([[:space:]]*newTag:).*/\1 "$(VERSION)"/' k8s/overlays/$(OVERLAY)/kustomization.yaml
+
+k8s-deploy: k8s-set-version k8s-apply
+	@for d in $(K8S_DEPLOYMENTS); do \
+		$(KUBECTL) -n ucenik rollout status deploy/$$d --timeout=10m || exit 1; \
+	done
 
 k8s-status:
 	$(KUBECTL) -n ucenik get pods,svc,pvc,ingress

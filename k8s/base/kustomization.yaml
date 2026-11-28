@@ -73,3 +73,16 @@ configMapGenerator:
 images:
   - name: ucenik-backend
   - name: ucenik-frontend
+
+# Our own images live in a private GHCR package, so every Deployment (and
+# only Deployments - the StatefulSets run pinned public images) gets the pull
+# secret. `ghcr-secret` (type kubernetes.io/dockerconfigjson) holds a token,
+# so each overlay generates it with its own secretGenerator.
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-secret

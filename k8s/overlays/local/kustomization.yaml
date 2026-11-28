@@ -14,16 +14,17 @@ resources:
   - ingress.yaml
   - networkpolicy-ingress.yaml
 
-# Images built straight into minikube's Docker daemon by `make k8s-build`,
-# so nothing is pulled from a registry. A tag other than `latest` makes
-# Kubernetes default to imagePullPolicy: IfNotPresent (use the local image).
+# Images CI pushes to GHCR on every push to main (deploy-backend.yml /
+# deploy-frontend.yml). The `latest` tag makes Kubernetes default to
+# imagePullPolicy: Always, so `kubectl rollout restart` pulls the newest one.
+# Only the Deployments use these; StatefulSets keep their pinned images.
 images:
   - name: ucenik-backend
-    newName: ucenik-backend
-    newTag: local
+    newName: ghcr.io/danilokujacic/ucenik
+    newTag: latest
   - name: ucenik-frontend
-    newName: ucenik-frontend
-    newTag: local
+    newName: ghcr.io/danilokujacic/ucenik-frontend
+    newTag: latest
 
 configMapGenerator:
   - name: ucenik-config
@@ -39,3 +40,12 @@ secretGenerator:
   - name: ucenik-secrets
     envs:
       - secrets.env
+  # Registry login for pulling our private GHCR images. base adds
+  # `imagePullSecrets: [ghcr-secret]` to every Deployment, and kustomize
+  # rewrites that reference to the hashed name generated here.
+  # ghcr-dockerconfig.json is gitignored and built from GHCR_KEY in
+  # secrets.env by `make k8s-secrets` (scripts/k8s-local-secrets.sh).
+  - name: ghcr-secret
+    type: kubernetes.io/dockerconfigjson
+    files:
+      - .dockerconfigjson=ghcr-dockerconfig.json

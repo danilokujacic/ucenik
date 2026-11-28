@@ -22,6 +22,7 @@ k8s/
   overlays/
     local/                    minikube: image tags, hostnames, Ingress, secrets
       secrets.env.example     template - the real secrets.env is gitignored
+      ghcr-dockerconfig.json.example   template - the real file is generated + gitignored
 ```
 
 An **overlay** is "base, plus these changes". `kubectl apply -k
@@ -38,13 +39,22 @@ kubectl kustomize k8s/overlays/local | less
 Needs Docker and minikube. The cluster takes 8GB RAM / 6 CPUs - mostly for the
 embedding service (BGE-M3 alone is ~2.5GB).
 
+The app images are pulled from GHCR (`ghcr.io/danilokujacic/ucenik` and
+`ucenik-frontend`), which are private, so you need a GitHub token with the
+`read:packages` scope (GitHub → Settings → Developer settings → Personal
+access tokens).
+
 ```bash
 make k8s-up        # 1. start a minikube cluster (profile "ucenik") with Calico + ingress-nginx
-make k8s-build     # 2. build both images inside minikube (first run is slow: downloads BGE-M3)
-make k8s-apply     # 3. create secrets.env if missing, then apply the local overlay
+make k8s-secrets   # 2. create overlays/local/secrets.env, then put your token in it: GHCR_KEY=ghp_...
+make k8s-apply     # 3. build the pull secret from GHCR_KEY, then apply the local overlay
 make k8s-status    # 4. watch pods until everything is Running and READY 1/1
 make k8s-forward   # 5. (leave running) expose the ingress on localhost:8080
 ```
+
+Step 2 stops with `GHCR_KEY is empty` until the token is set - that's
+expected on a fresh checkout. If the root `.env` has a `GHCR_KEY=` line, it is
+copied over for you.
 
 Then open:
 
@@ -64,22 +74,59 @@ kubectl --context ucenik -n ucenik exec deploy/api -- uv run ucenik-seed
 Stop with `make k8s-down` (keeps data) or `make k8s-delete` (deletes the
 cluster and **all data in it**).
 
-### After changing code
+### Which version runs: releases
 
-The images are tagged `:local`, so the Deployment spec doesn't change when you
-rebuild and Kubernetes won't notice on its own. Rebuild, then restart:
+The overlay's `images:` block says which tag of each image the Deployments
+use. Kubernetes never watches the registry: pods only change when that tag in
+the pod template changes. So a deploy is "write a new tag, apply":
 
 ```bash
-make k8s-build
-kubectl --context ucenik -n ucenik rollout restart deploy/api deploy/worker
+git tag 1.4.0 && git push --tags      # CI tags both images 1.4.0 (deploy.yml)
+make k8s-deploy VERSION=1.4.0         # writes newTag: "1.4.0" into the overlay,
+                                      # applies, waits for all 5 rollouts
 ```
+
+What happens, step by step:
+
+1. `deploy.yml` runs on the tag (`X.Y.Z` = prod, `X.Y.Z-rc.N` = stage). For
+   each image it finds the build CI already made on main for that commit and
+   adds the tag `1.4.0` to it - nothing is rebuilt. If the tagged commit
+   didn't change the frontend, the frontend's newest build is used instead,
+   as long as no frontend file changed since. If one did (build still running
+   or failed), the job fails; re-run it once the build is green.
+2. `make k8s-deploy` changes `newTag: latest` -> `newTag: "1.4.0"` in
+   `overlays/local/kustomization.yaml`. That file now records what's
+   deployed.
+3. `kubectl apply` sees a different image in the 5 Deployments and does a
+   rolling update: new pod up and ready, then the old one removed. The
+   StatefulSets (data stores) don't change, so they keep running.
+
+Rollback is the same command with the older version:
+`make k8s-deploy VERSION=1.3.0`.
+
+Until the first release exists, the overlay uses `latest`, which CI pushes on
+every push to main. `kubectl apply` can't see a change in `latest` (the text
+is the same), so after a new main build you'd need
+`kubectl --context ucenik -n ucenik rollout restart deploy/api ...` to pull
+it - that's the reason to use version tags.
+
+### Testing code you haven't pushed
+
+`make k8s-build` builds both images straight into minikube as
+`ucenik-backend:local` / `ucenik-frontend:local`. The overlay points at GHCR,
+so to run them, temporarily set the two `images:` entries in
+`overlays/local/kustomization.yaml` to `newName: ucenik-backend` /
+`ucenik-frontend` and `newTag: local`, then `make k8s-apply`. After a
+rebuild, `rollout restart` the Deployments - `:local` doesn't change either.
 
 ## How a request travels - worked example
 
 Say the browser loads a subject's documents:
 
 1. The browser calls `http://api.ucenik.localhost:8080/subjects/42/documents`.
-   (`NEXT_PUBLIC_API_URL` was baked into the frontend at `make k8s-build`.)
+   (`NEXT_PUBLIC_API_URL` is baked into the frontend image when it's built -
+   see "Not done yet": the GHCR image currently gets it from the repo's
+   GitHub variables, not this local URL.)
 2. `*.localhost` -> 127.0.0.1:8080 -> `kubectl port-forward` -> the
    **ingress-nginx controller** pod (namespace `ingress-nginx`).
 3. The controller reads `overlays/local/ingress.yaml`: host
@@ -123,6 +170,26 @@ Two sources, both injected as environment variables (the same names as
 To add an LLM key: put `GROQ_API_KEY=...` (or `HF_API_KEY`) in
 `overlays/local/secrets.env` and run `make k8s-apply`.
 
+### The image pull secret (`ghcr-secret`)
+
+The cluster logs in to GHCR with a Secret of type
+`kubernetes.io/dockerconfigjson`. base adds `imagePullSecrets: [ghcr-secret]`
+to every Deployment; the overlay generates the Secret itself:
+
+```
+GHCR_KEY in secrets.env
+  -> scripts/k8s-local-secrets.sh (run by make k8s-secrets / k8s-apply) writes
+     overlays/local/ghcr-dockerconfig.json:
+       {"auths":{"ghcr.io":{"auth": base64("danilokujacic:<token>")}}}
+  -> secretGenerator in overlays/local/kustomization.yaml
+     -> Secret ghcr-secret-<hash>; kustomize renames the Deployments'
+        imagePullSecrets reference to match
+```
+
+The script builds the JSON because kustomize can only copy files, not compute
+the base64 `auth` value. `GHCR_KEY` also ends up in `ucenik-secrets`, but no
+pod references it. New token: edit `GHCR_KEY`, `make k8s-apply`.
+
 **Don't change `MONGO_PASSWORD` after the first start.** Mongo only reads it
 when its data volume is empty, so changing it later locks the app out. To
 start over, delete the volume: `kubectl --context ucenik -n ucenik delete
@@ -162,11 +229,18 @@ Two things differ from GitHub-hosted runners:
 
 ## Not done yet
 
-- **A real cluster + deploy from CI.** CI builds and pushes images to GHCR and
-  validates these manifests (`.github/workflows/k8s-validate.yml`), but deploys
-  nowhere. Next: an `overlays/prod` (GHCR images, real hostname, TLS via
-  cert-manager), and a CI job running `kubectl apply -k k8s/overlays/prod`
-  with the commit's image tag, using a `KUBECONFIG` secret.
+- **A real cluster + deploy from CI.** CI builds images, tags releases and
+  validates these manifests, but deploys nowhere: the `deploy` job in
+  `deploy.yml` is a placeholder (its comment has the steps). Next: an
+  `overlays/prod` and `overlays/stage` (real hostname, TLS via cert-manager,
+  pull secret from Sealed Secrets / External Secrets instead of a file), and
+  that job running `make k8s-set-version OVERLAY=<env> VERSION=<tag>` +
+  `kubectl apply -k`, using a `KUBECONFIG` secret.
+- **Frontend API URL per environment.** `NEXT_PUBLIC_API_URL` is compiled into
+  the frontend bundle at build time, from the repo's GitHub variables. So the
+  GHCR frontend image calls that URL, not `api.ucenik.localhost:8080`, and one
+  image can't serve both stage and prod. Options: build one frontend image
+  per environment, or have the frontend read the API URL at runtime.
 - **Backups.** `backup/*.sh` ran as compose services; they should become
   CronJobs.
 - **Logs/metrics.** Loki/Promtail/Grafana are still compose-only.

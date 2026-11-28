@@ -43,12 +43,13 @@ jobs:
             | tar xz -C "$RUNNER_TEMP/bin" kubeconform
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # The overlay's secretGenerator reads secrets.env, which is gitignored.
-      # The example's placeholder values are enough to render.
+      # The overlays' secretGenerators read gitignored files (secrets.env,
+      # ghcr-dockerconfig.json). Each has a committed *.example next to it
+      # whose placeholder values are enough to render.
       - name: Provide placeholder secrets
         run: |
-          for dir in k8s/overlays/*/; do
-            [ -f "${dir}secrets.env.example" ] && cp "${dir}secrets.env.example" "${dir}secrets.env"
+          for f in k8s/overlays/*/*.example; do
+            cp "$f" "${f%.example}"
           done
 
       - name: Render and validate overlays
