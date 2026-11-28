@@ -46,7 +46,7 @@ jobs:
     name: Tag image ${{ needs.validate-tag.outputs.version }}
     needs: validate-tag
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: docker/setup-buildx-action@v3
 
@@ -56,25 +56,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Wait for commit image to exist
+      - name: Check commit image exists
         env:
           VERSION: ${{ needs.validate-tag.outputs.version }}
-          WAIT_SECONDS: 1200   # 20 min
-          POLL_SECONDS: 15
         run: |
           IMAGE="${REGISTRY}/${GITHUB_REPOSITORY,,}"   # ghcr requires lowercase
-          SRC="${IMAGE}:${GITHUB_SHA}"                 # use ${GITHUB_SHA::7} if you tag with short SHA
+          SRC="${IMAGE}:${GITHUB_SHA}"                 # build workflows tag with the full SHA
 
-          echo "Waiting for ${SRC} ..."
-          deadline=$((SECONDS + WAIT_SECONDS))
-          until docker buildx imagetools inspect "$SRC" > /dev/null 2>&1; do
-            if (( SECONDS >= deadline )); then
-              echo "::error::Image ${SRC} not found after ${WAIT_SECONDS}s. Did the build for this commit fail?"
-              exit 1
-            fi
-            echo "Not there yet, retrying in ${POLL_SECONDS}s..."
-            sleep "$POLL_SECONDS"
-          done
+          echo "Checking for ${SRC} ..."
+          if ! output=$(docker buildx imagetools inspect "$SRC" 2>&1); then
+            echo "$output"
+            echo "::error::No image ${SRC}. Tag ${VERSION} points to commit ${GITHUB_SHA}, which was never built (or its build failed). Push/build that commit on main first, then re-tag."
+            exit 1
+          fi
+          echo "Found ${SRC}"
 
           echo "SRC=${SRC}" >> "$GITHUB_ENV"
           echo "DST=${IMAGE}:${VERSION}" >> "$GITHUB_ENV"
