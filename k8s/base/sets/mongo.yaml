@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb                        # was: mystatefulset → Pods will be mongodb-0
+spec:
+  selector:
+    matchLabels:
+      app: mongodb                     # was: myapp
+  serviceName: mongodb                 # was: <ServiceName> → must match the Service below
+  replicas: 1                          # keep 1: more would be separate, unsynced databases
+  template:
+    metadata:
+      labels:
+        app: mongodb                   # must match selector.matchLabels
+    spec:
+      containers:
+      - name: mongodb
+        image: mongo:8                 # was: nginx-slim
+        ports:
+        - containerPort: 27017         # MongoDB's port (was 80)
+          name: mongodb
+        env:                           # root user is created on first start
+        - name: MONGO_INITDB_ROOT_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: mongodb-secret
+              key: MONGO_USERNAME
+        - name: MONGO_INITDB_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mongodb-secret
+              key: MONGO_PASSWORD
+        readinessProbe:                # only send traffic once Mongo answers
+          exec:
+            command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:                 # restart if the port stops responding
+          tcpSocket:
+            port: mongodb
+          initialDelaySeconds: 30
+          periodSeconds: 20
+        resources:
+          requests: { cpu: 250m, memory: 512Mi }
+          limits:   { cpu: "1",  memory: 1Gi }
+        volumeMounts:
+        - name: data                   # was: www
+          mountPath: /data/db          # where MongoDB stores its data (was nginx's html folder)
+  volumeClaimTemplates:
+  - metadata:
+      name: data                       # was: www → PVC will be data-mongodb-0
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 5Gi                 # was 1Gi; size it to your data

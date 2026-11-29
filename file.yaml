@@ -1,0 +1,957 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: ucenik
+---
+apiVersion: v1
+data:
+  CHROMA_HOST: chromadb
+  CHROMA_PORT: "8000"
+  CHUNK_OVERLAP: "50"
+  CHUNK_SIZE: "400"
+  EMBEDDING_MAX_TOKENS: "8192"
+  EMBEDDING_MODEL: BAAI/bge-m3
+  EMBEDDING_SERVICE_TIMEOUT_SECONDS: "60"
+  EMBEDDING_SERVICE_URL: http://embedding-service:4001
+  ENVIRONMENT: development
+  FRONTEND_URL: http://ucenik.localhost:8080
+  GROQ_BASE_URL: https://api.groq.com/openai/v1
+  GROQ_MODEL: llama-3.3-70b-versatile
+  HF_BASE_URL: https://router.huggingface.co/v1
+  HF_MODEL: meta-llama/Llama-3.1-8B-Instruct
+  LLM_PROXY_MODEL: gpt-4o-mini
+  LLM_PROXY_TIMEOUT_SECONDS: "30"
+  LLM_PROXY_URL: http://llm-proxy:4000
+  MAX_QUOTA: "600000"
+  MONGODB_DB_NAME: ucenik
+  REDIS_URL: redis://redis:6379
+  S3_BUCKET: documents
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_REGION: us-east-1
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: ucenik-config-fg54k98ktt
+  namespace: ucenik
+---
+apiVersion: v1
+data:
+  EMBEDDING_SERVICE_API_KEY: Y2hhbmdlLW1l
+  GROQ_API_KEY: ""
+  HF_API_KEY: ""
+  JWT_SECRET: Y2hhbmdlLW1l
+  LLM_PROXY_API_KEY: Y2hhbmdlLW1l
+  MONGO_PASSWORD: Y2hhbmdlLW1l
+  MONGO_USERNAME: YWRtaW4=
+  S3_ACCESS_KEY: bWluaW9hZG1pbg==
+  S3_SECRET_KEY: Y2hhbmdlLW1l
+kind: Secret
+metadata:
+  name: ucenik-secrets-h8htbdtt4b
+  namespace: ucenik
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: api
+  namespace: ucenik
+spec:
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: chromadb
+  namespace: ucenik
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 8000
+  selector:
+    app.kubernetes.io/name: chromadb
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: embedding-service
+  namespace: ucenik
+spec:
+  ports:
+  - name: http
+    port: 4001
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: embedding-service
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: frontend
+  namespace: ucenik
+spec:
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: frontend
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: llm-proxy
+  namespace: ucenik
+spec:
+  ports:
+  - name: http
+    port: 4000
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: llm-proxy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: minio
+  namespace: ucenik
+spec:
+  clusterIP: None
+  ports:
+  - name: s3
+    port: 9000
+  - name: console
+    port: 9001
+  selector:
+    app.kubernetes.io/name: minio
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: mongodb
+  namespace: ucenik
+spec:
+  clusterIP: None
+  ports:
+  - name: mongodb
+    port: 27017
+  selector:
+    app.kubernetes.io/name: mongodb
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: redis
+  namespace: ucenik
+spec:
+  clusterIP: None
+  ports:
+  - name: redis
+    port: 6379
+  selector:
+    app.kubernetes.io/name: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: api
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+    spec:
+      containers:
+      - env:
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: JWT_SECRET
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGO_USERNAME
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_USERNAME
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_PASSWORD
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGODB_URL
+          value: mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@mongodb:27017/?authSource=admin
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_ACCESS_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_SECRET_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: LLM_PROXY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: LLM_PROXY_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: EMBEDDING_SERVICE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: EMBEDDING_SERVICE_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        envFrom:
+        - configMapRef:
+            name: ucenik-config-fg54k98ktt
+        image: ucenik-backend:local
+        livenessProbe:
+          initialDelaySeconds: 20
+          periodSeconds: 20
+          tcpSocket:
+            port: http
+        name: api
+        ports:
+        - containerPort: 8000
+          name: http
+        readinessProbe:
+          periodSeconds: 5
+          tcpSocket:
+            port: http
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: embedding-service
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: embedding-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: embedding-service
+    spec:
+      containers:
+      - command:
+        - uv
+        - run
+        - fastapi
+        - run
+        - src/ucenik/embedding_service/main.py
+        - --host
+        - 0.0.0.0
+        - --port
+        - "4001"
+        env:
+        - name: EMBEDDING_SERVICE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: EMBEDDING_SERVICE_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        envFrom:
+        - configMapRef:
+            name: ucenik-config-fg54k98ktt
+        image: ucenik-backend:local
+        livenessProbe:
+          failureThreshold: 5
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 30
+          timeoutSeconds: 10
+        name: embedding-service
+        ports:
+        - containerPort: 4001
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: "2"
+            memory: 3Gi
+          requests:
+            cpu: 500m
+            memory: 2560Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 5
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: frontend
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: frontend
+    spec:
+      containers:
+      - image: ucenik-frontend:local
+        livenessProbe:
+          initialDelaySeconds: 10
+          periodSeconds: 20
+          tcpSocket:
+            port: http
+        name: frontend
+        ports:
+        - containerPort: 3000
+          name: http
+        readinessProbe:
+          periodSeconds: 5
+          tcpSocket:
+            port: http
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: llm-proxy
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-proxy
+    spec:
+      containers:
+      - command:
+        - uv
+        - run
+        - fastapi
+        - run
+        - src/ucenik/llm_proxy/main.py
+        - --host
+        - 0.0.0.0
+        - --port
+        - "4000"
+        env:
+        - name: LLM_PROXY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: LLM_PROXY_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: GROQ_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: GROQ_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: HF_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: HF_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        envFrom:
+        - configMapRef:
+            name: ucenik-config-fg54k98ktt
+        image: ucenik-backend:local
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        name: llm-proxy
+        ports:
+        - containerPort: 4000
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: worker
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+    spec:
+      containers:
+      - command:
+        - uv
+        - run
+        - celery
+        - -A
+        - ucenik.workers.celery_app
+        - worker
+        - --pool=solo
+        - --loglevel=info
+        env:
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: JWT_SECRET
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGO_USERNAME
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_USERNAME
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_PASSWORD
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGODB_URL
+          value: mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@mongodb:27017/?authSource=admin
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_ACCESS_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_SECRET_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: LLM_PROXY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: LLM_PROXY_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: EMBEDDING_SERVICE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: EMBEDDING_SERVICE_API_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        envFrom:
+        - configMapRef:
+            name: ucenik-config-fg54k98ktt
+        image: ucenik-backend:local
+        name: worker
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 120
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: chromadb
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: chromadb
+  serviceName: chromadb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: chromadb
+    spec:
+      containers:
+      - image: chromadb/chroma:1.5.9
+        livenessProbe:
+          httpGet:
+            path: /api/v2/heartbeat
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 20
+        name: chromadb
+        ports:
+        - containerPort: 8000
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /api/v2/heartbeat
+            port: http
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      enableServiceLinks: false
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: minio
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: minio
+  serviceName: minio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minio
+    spec:
+      containers:
+      - args:
+        - server
+        - /data
+        - --console-address
+        - :9001
+        env:
+        - name: MINIO_ROOT_USER
+          valueFrom:
+            secretKeyRef:
+              key: S3_ACCESS_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MINIO_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: S3_SECRET_KEY
+              name: ucenik-secrets-h8htbdtt4b
+        image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+        livenessProbe:
+          httpGet:
+            path: /minio/health/live
+            port: s3
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        name: minio
+        ports:
+        - containerPort: 9000
+          name: s3
+        - containerPort: 9001
+          name: console
+        readinessProbe:
+          httpGet:
+            path: /minio/health/ready
+            port: s3
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      enableServiceLinks: false
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: mongodb
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  serviceName: mongodb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mongodb
+    spec:
+      containers:
+      - env:
+        - name: MONGO_INITDB_ROOT_USERNAME
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_USERNAME
+              name: ucenik-secrets-h8htbdtt4b
+        - name: MONGO_INITDB_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MONGO_PASSWORD
+              name: ucenik-secrets-h8htbdtt4b
+        image: mongo:8
+        livenessProbe:
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          tcpSocket:
+            port: mongodb
+        name: mongodb
+        ports:
+        - containerPort: 27017
+          name: mongodb
+        readinessProbe:
+          exec:
+            command:
+            - mongosh
+            - --quiet
+            - --eval
+            - db.adminCommand('ping').ok
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        volumeMounts:
+        - mountPath: /data/db
+          name: data
+      enableServiceLinks: false
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: redis
+  namespace: ucenik
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  serviceName: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+    spec:
+      containers:
+      - image: redis:8
+        livenessProbe:
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          tcpSocket:
+            port: redis
+        name: redis
+        ports:
+        - containerPort: 6379
+          name: redis
+        readinessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      enableServiceLinks: false
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 55m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+  name: ucenik
+  namespace: ucenik
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: ucenik.localhost
+    http:
+      paths:
+      - backend:
+          service:
+            name: frontend
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+  - host: api.ucenik.localhost
+    http:
+      paths:
+      - backend:
+          service:
+            name: api
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-ingress-controller
+  namespace: ucenik
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+    ports:
+    - port: 8000
+    - port: 3000
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values:
+      - api
+      - frontend
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: data-stores-from-backend
+  namespace: ucenik
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values:
+          - api
+          - worker
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values:
+      - mongodb
+      - redis
+      - chromadb
+      - minio
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: default-deny-ingress
+  namespace: ucenik
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ucenik
+  name: internal-services-from-backend
+  namespace: ucenik
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values:
+          - api
+          - worker
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values:
+      - llm-proxy
+      - embedding-service
+  policyTypes:
+  - Ingress

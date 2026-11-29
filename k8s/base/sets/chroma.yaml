@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: chromadb                      # was: mystatefulset → Pod: chromadb-0
+spec:
+  selector:
+    matchLabels:
+      app: chromadb
+  serviceName: chromadb               # was: ucenik-chroma-1, must match the Service below
+  replicas: 1                         # ChromaDB runs as a single node; more copies = separate databases
+  template:
+    metadata:
+      labels:
+        app: chromadb                 # was: myapp, MUST equal selector.matchLabels
+    spec:
+      containers:
+      - name: chromadb
+        image: chromadb/chroma:1.5.9  # was: nginx-slim
+        ports:
+        - containerPort: 8000         # Chroma's HTTP API (was 80)
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /api/v2/heartbeat   # Chroma's health endpoint
+            port: http
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /api/v2/heartbeat
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 20
+        resources:
+          requests: { cpu: 100m, memory: 256Mi }
+          limits:   { cpu: "1",  memory: 1Gi }
+        volumeMounts:
+        - name: data
+          mountPath: /data            # where the Chroma server stores its data
+  volumeClaimTemplates:
+  - metadata:
+      name: data                      # PVC: data-chromadb-0
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 5Gi

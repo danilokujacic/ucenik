@@ -1,0 +1,5 @@
+# overlays/development/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ucenik-dev
