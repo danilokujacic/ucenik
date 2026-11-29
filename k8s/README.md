@@ -104,6 +104,23 @@ What happens, step by step:
 Rollback is the same command with the older version:
 `make k8s-deploy VERSION=1.3.0`.
 
+On the VPS, CI does this for you: the `deploy` job in `deploy.yml` SSHes in
+(secrets `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`, `SSH_PORT`, `DEPLOY_PATH`,
+optional `SSH_FINGERPRINT`) and runs, in `DEPLOY_PATH`:
+
+```bash
+git restore k8s/overlays/local/kustomization.yaml   # undo the previous deploy's newTag edit
+git fetch --tags --force origin
+git checkout refs/tags/1.4.0                        # manifests from the same commit as the images
+make k8s-deploy VERSION=1.4.0
+```
+
+So the VPS checkout sits on a detached tag, not on `main` - `git pull` there
+won't work; `git checkout main` first if you need it. A hand edit to any
+other tracked file makes the checkout fail (and the deploy stop) rather than
+being thrown away. A rollback via CI is re-running the deploy job of the old
+tag's workflow run.
+
 Until the first release exists, the overlay uses `latest`, which CI pushes on
 every push to main. `kubectl apply` can't see a change in `latest` (the text
 is the same), so after a new main build you'd need
@@ -246,13 +263,11 @@ Two things differ from GitHub-hosted runners:
 
 ## Not done yet
 
-- **A real cluster + deploy from CI.** CI builds images, tags releases and
-  validates these manifests, but deploys nowhere: the `deploy` job in
-  `deploy.yml` is a placeholder (its comment has the steps). Next: an
-  `overlays/prod` and `overlays/stage` (real hostname, TLS via cert-manager,
-  pull secret from Sealed Secrets / External Secrets instead of a file), and
-  that job running `make k8s-set-version OVERLAY=<env> VERSION=<tag>` +
-  `kubectl apply -k`, using a `KUBECONFIG` secret.
+- **Separate stage/prod overlays.** Both `X.Y.Z` and `X.Y.Z-rc.N` tags deploy
+  the `local` overlay to whatever `SSH_HOST` the GitHub environment points
+  at. Next: `overlays/prod` and `overlays/stage` (real hostname, TLS via
+  cert-manager, pull secret from Sealed Secrets / External Secrets instead of
+  a file), with the deploy job passing `OVERLAY=<env>`.
 - **Frontend API URL per environment.** `NEXT_PUBLIC_API_URL` is compiled into
   the frontend bundle at build time, from the repo's GitHub variables. So the
   GHCR frontend image calls that URL, not `api.ucenik.localhost:8080`, and one

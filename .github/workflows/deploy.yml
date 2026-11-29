@@ -113,23 +113,56 @@ jobs:
           docker buildx imagetools create --tag "$DST" "$SRC"
           docker buildx imagetools inspect "$DST"
 
+  # SSH into the VPS, check out the release tag there, and run
+  # `make k8s-deploy`, which writes the tag into the overlay and applies it.
+  # The changed image in the pod template is what rolls the pods.
+  #
+  # Secrets (repo-level, or per GitHub environment to send stage and prod to
+  # different machines): SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT,
+  # DEPLOY_PATH (the repo checkout on the VPS), and optionally SSH_FINGERPRINT
+  # (the VPS's SHA256 host key fingerprint; when set, the connection is
+  # refused if the host key doesn't match).
   deploy:
-    name: Deploy to ${{ needs.validate-tag.outputs.environment }}
+    name: Deploy ${{ needs.validate-tag.outputs.version }} to ${{ needs.validate-tag.outputs.environment }}
     needs: [validate-tag, tag-image]
     runs-on: [self-hosted, linux, x64]
     environment: ${{ needs.validate-tag.outputs.environment }}
+    # One deploy per environment at a time; a newer tag waits, it doesn't
+    # cancel a rollout halfway through.
+    concurrency:
+      group: deploy-${{ needs.validate-tag.outputs.environment }}
+      cancel-in-progress: false
+    timeout-minutes: 40
     steps:
-      # TODO when a stage/prod cluster exists (only minikube so far, which CI
-      # can't reach). The deploy itself is just "write the tag into the
-      # overlay, apply" - the image change in the pod template is what makes
-      # Kubernetes roll the pods; no restart needed:
-      #   - uses: actions/checkout@v4
-      #   - uses: azure/setup-kubectl@v4
-      #   - run: echo "${{ secrets.KUBECONFIG }}" > "$RUNNER_TEMP/kubeconfig"
-      #   - env: { KUBECONFIG: "${{ runner.temp }}/kubeconfig" }
-      #     run: |
-      #       make k8s-set-version OVERLAY=<env> VERSION=<version>
-      #       kubectl apply -k k8s/overlays/<env>
-      #       kubectl -n ucenik rollout status deploy/api --timeout=10m   # etc.
-      - name: Deploy
-        run: echo "Deploying ${{ needs.validate-tag.outputs.version }} to ${{ needs.validate-tag.outputs.environment }}"
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          envs: VERSION,DEPLOY_PATH
+          # Default is 10m, but k8s-deploy alone may wait up to 10m per
+          # Deployment for its rollout.
+          command_timeout: 35m
+          script: |
+            set -euo pipefail
+            cd "$DEPLOY_PATH"
+
+            # The last k8s-deploy left its tag in the overlay (newTag: "x.y.z").
+            # Undo just that edit so the checkout below isn't blocked by it.
+            # Any OTHER local change stops the deploy here instead of being lost.
+            git restore k8s/overlays/local/kustomization.yaml
+
+            # Check out exactly the tagged commit, so the manifests match the
+            # images being deployed (main may already be ahead of the tag).
+            # --force: pick up a tag that was moved to another commit.
+            git fetch --tags --force origin
+            git -c advice.detachedHead=false checkout "refs/tags/$VERSION"
+            echo "VPS repo now at $(git describe --tags) ($(git rev-parse --short HEAD))"
+
+            make k8s-deploy VERSION="$VERSION"
