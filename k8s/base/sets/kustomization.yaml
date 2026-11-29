@@ -3,4 +3,5 @@ kind: Kustomization
 resources:
   - chroma.yaml
   - mongo.yaml
-  - postgres.yaml
+  - redis.yaml
+  - minio.yaml

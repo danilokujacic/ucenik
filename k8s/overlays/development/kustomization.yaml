@@ -4,3 +4,28 @@ namespace: ucenik-dev
 resources:
   - namespace.yaml
   - ../../base
+
+# The deploy. Every Deployment in base says `image: ucenik-backend`; this
+# turns it into the GHCR image at newTag. `make k8s-deploy VERSION=1.4.0`
+# rewrites newTag, `kubectl apply` sees a new image in the pod template,
+# and that change is what rolls the pods. Nothing watches the registry.
+# Quote the tag so YAML can't read 1.10 as the number 1.1.
+images:
+  - name: ucenik-backend
+    newName: ghcr.io/danilokujacic/ucenik
+    newTag: "latest"
+
+secretGenerator:
+  # App credentials, from secrets.env next to this file (gitignored; start
+  # from secrets.env.example). The generated name gets a content hash, so
+  # editing a value and re-applying rolls every pod that uses it.
+  - name: ucenik-secrets
+    envs:
+      - secrets.env
+  # Registry login for the pull. ghcr-dockerconfig.json is gitignored and
+  # provisioned by hand (template: ghcr-dockerconfig.json.example, how to
+  # create it: k8s/README.md, "The image pull secret").
+  - name: ghcr-secret
+    type: kubernetes.io/dockerconfigjson
+    files:
+      - .dockerconfigjson=ghcr-dockerconfig.json

@@ -1,0 +1,27 @@
+# api and worker -> data stores, on each store's client port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: data-stores-from-backend
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [mongodb, chromadb, minio]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [api, worker]
+      # Named ports are looked up on each TARGET pod: on mongodb-0 only
+      # `mongodb` exists, on chromadb-0 only `http`, on minio-0 `s3` (and
+      # `console`, which is deliberately not listed). So one list still opens
+      # exactly one port per pod: 27017, 8000, 9000.
+      ports:
+        - { port: mongodb, protocol: TCP }
+        - { port: http, protocol: TCP }
+        - { port: s3, protocol: TCP }

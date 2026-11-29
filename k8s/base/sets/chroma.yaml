@@ -1,3 +1,20 @@
+# Headless (clusterIP: None): no virtual IP and no kube-proxy load balancing.
+# DNS answers `chromadb` (and `chromadb-0.chromadb`) with the pod's own IP, so clients
+# connect straight to the pod. A StatefulSet's serviceName must name one of
+# these for its pods to get stable DNS names.
+apiVersion: v1
+kind: Service
+metadata:
+  name: chromadb
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: chromadb
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -5,13 +22,13 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app: chromadb
+      app.kubernetes.io/name: chromadb
   serviceName: chromadb               # was: ucenik-chroma-1, must match the Service below
   replicas: 1                         # ChromaDB runs as a single node; more copies = separate databases
   template:
     metadata:
       labels:
-        app: chromadb                 # was: myapp, MUST equal selector.matchLabels
+        app.kubernetes.io/name: chromadb                 # was: myapp, MUST equal selector.matchLabels
     spec:
       containers:
       - name: chromadb

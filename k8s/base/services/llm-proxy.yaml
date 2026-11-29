@@ -4,31 +4,49 @@ metadata:
   name: llm-proxy-service
 spec:
   selector:
-    app: llm-proxy-service
+    app.kubernetes.io/name: llm-proxy
   ports:
-  - port: 8081
-    targetPort: 8081
+  - name: http
+    port: 4000
+    targetPort: http
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: myapp
+  name: llm-proxy-service
 spec:
   selector:
     matchLabels:
-      app: myapp
+      app.kubernetes.io/name: llm-proxy
   template:
     metadata:
       labels:
-        app: myapp
+        app.kubernetes.io/name: llm-proxy
     spec:
       containers:
-      - name: llm-proxy
+      - name: llm-proxy-service
         image: ucenik-backend
         command: ["uv", "run", "fastapi", "run", "src/ucenik/llm_proxy/main.py", "--host", "0.0.0.0", "--port", "4000"]
-        resources:
-          limits:
-            memory: "128Mi"
-            cpu: "500m"
         ports:
-        - containerPort: 8081
+        - name: http
+          containerPort: 4000
+        envFrom:
+        - configMapRef: { name: ucenik-configmap-1 }
+        # The only pod that gets the upstream LLM keys.
+        env:
+        - name: LLM_PROXY_API_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: LLM_PROXY_API_KEY } }
+        - name: GROQ_API_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: GROQ_API_KEY } }
+        - name: HF_API_KEY             # optional: Groq-only if it's not in secrets.env
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: HF_API_KEY, optional: true } }
+        readinessProbe:
+          httpGet: { path: /health, port: http }
+          periodSeconds: 10
+        livenessProbe:
+          httpGet: { path: /health, port: http }
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { cpu: "1", memory: 1Gi }

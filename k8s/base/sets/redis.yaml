@@ -4,7 +4,25 @@ metadata:
   name: redis                        # matches REDIS_URL redis://redis:6379
 spec:
   selector:
-    app: ucenik-redis
+    app.kubernetes.io/name: redis
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: redis
+---
+# Governing Service for the StatefulSet, used for nothing else. serviceName
+# must name a headless Service for the pod to get its stable DNS name
+# (ucenik-redis-0.redis-headless). Clients keep using `redis` above: a
+# ClusterIP never changes, so Celery's long-lived connections don't depend
+# on DNS when the pod restarts with a new IP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-headless
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: redis
   ports:
   - name: redis
     port: 6379
@@ -15,15 +33,15 @@ kind: StatefulSet                    # stable disk that survives restarts
 metadata:
   name: ucenik-redis
 spec:
-  serviceName: redis
+  serviceName: redis-headless
   replicas: 1
   selector:
     matchLabels:
-      app: ucenik-redis
+      app.kubernetes.io/name: redis
   template:
     metadata:
       labels:
-        app: ucenik-redis
+        app.kubernetes.io/name: redis
     spec:
       containers:
       - name: redis

@@ -1,0 +1,24 @@
+# api and worker -> internal services, on each one's service port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internal-services-from-backend
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [llm-proxy, embedding-service, redis]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [api, worker]
+      # Resolved per target pod: `redis` = 6379 on ucenik-redis-0, `http` =
+      # 4000 on llm-proxy and 4001 on embedding-service.
+      ports:
+        - { port: redis, protocol: TCP }
+        - { port: http, protocol: TCP }

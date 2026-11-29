@@ -4,10 +4,11 @@ metadata:
   name: ucenik-api
 spec:
   selector:
-    app: ucenik-api
+    app.kubernetes.io/name: api
   ports:
-  - port: 8000
-    targetPort: 80
+  - name: http
+    port: 8000
+    targetPort: http                 # the container port's name, so the number lives in one place
 
 ---
 apiVersion: apps/v1
@@ -16,21 +17,64 @@ metadata:
   name: ucenik-api
 spec:
   replicas: 2
+  # Rolling update: start 1 new pod, wait until it's Ready, then remove 1 old
+  # one. maxUnavailable 0 = capacity never drops below 2 during a deploy.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
   selector:
     matchLabels:
-      app: ucenik-api
+      app.kubernetes.io/name: api
   template:
     metadata:
       labels:
-        app: ucenik-api
+        app.kubernetes.io/name: api
     spec:
       containers:
       - name: ucenik-api
-        image: nginx:1.27
-        resources:
-          limits:
-            memory: "128Mi"
-            cpu: "500m"
+        # Placeholder name: the overlay's `images:` block turns it into
+        # ghcr.io/danilokujacic/ucenik:<tag>. Changing that tag is the deploy.
+        # Default CMD from the Dockerfile runs the API on 8000.
+        image: ucenik-backend
         ports:
-        - containerPort: 80
-
+        - name: http
+          containerPort: 8000
+        # Non-secret settings: every key of the generated ConfigMap becomes
+        # an env var. kustomize rewrites the name to the hashed one.
+        envFrom:
+        - configMapRef: { name: ucenik-configmap-1 }
+        # Secrets: only the keys this pod needs, one by one. `env` beats
+        # `envFrom` when both set the same name.
+        env:
+        - name: JWT_SECRET
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: JWT_SECRET } }
+        - name: MONGO_USERNAME
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: MONGO_USERNAME } }
+        - name: MONGO_PASSWORD
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: MONGO_PASSWORD } }
+        # $(VAR) is filled in by Kubernetes from vars defined above in this
+        # list, so the password lives only in the Secret. Keep it URL-safe.
+        - name: MONGODB_URL
+          value: mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@mongodb:27017/?authSource=admin
+        - name: S3_ACCESS_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: S3_ACCESS_KEY } }
+        - name: S3_SECRET_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: S3_SECRET_KEY } }
+        - name: LLM_PROXY_API_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: LLM_PROXY_API_KEY } }
+        - name: EMBEDDING_SERVICE_API_KEY
+          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: EMBEDDING_SERVICE_API_KEY } }
+        # TCP, not HTTP: uvicorn only opens the port after startup has
+        # connected to Mongo/Redis/MinIO, so "port open" already means ready,
+        # and an HTTP probe would hit the per-IP rate limiter every 5s.
+        # Readiness is what the rollout waits on before removing an old pod.
+        readinessProbe:
+          tcpSocket: { port: http }
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket: { port: http }
+          initialDelaySeconds: 20
+          periodSeconds: 20
+        resources:
+            requests: { cpu: 500m, memory: 128Mi }
+            limits: { cpu: "1", memory: 1Gi }

@@ -25,6 +25,9 @@ embedding-service:
 # straight into the node), Calico (so NetworkPolicies are actually enforced).
 K8S_PROFILE := ucenik
 KUBECTL := kubectl --context $(K8S_PROFILE)
+# Which overlay to apply, and the namespace that overlay puts everything in.
+OVERLAY ?= development
+K8S_NS ?= ucenik-dev
 FRONTEND_PUBLIC_API_URL := http://api.ucenik.localhost:8080
 
 .PHONY: k8s-up k8s-build k8s-apply k8s-set-version k8s-deploy k8s-status k8s-forward k8s-down k8s-delete
@@ -43,14 +46,13 @@ k8s-build:
 # Needs the overlay's two gitignored secret files in place (secrets.env,
 # ghcr-dockerconfig.json) - they're provisioned by hand, see k8s/README.md.
 k8s-apply:
-	$(KUBECTL) apply -k k8s/overlays/local
+	$(KUBECTL) apply -k k8s/overlays/$(OVERLAY)
 
 # Deploy a release that CI has already published to GHCR (deploy.yml tags
 # both images when you push a git tag):  make k8s-deploy VERSION=1.4.0
 # The new tag lands in the Deployments' pod template, and that change is what
 # makes Kubernetes roll the pods - no `rollout restart` needed.
-OVERLAY ?= local
-K8S_DEPLOYMENTS := api worker llm-proxy embedding-service frontend
+K8S_DEPLOYMENTS := ucenik-api worker llm-proxy-service embedding-service
 
 # Writes VERSION into both images' newTag in the overlay (the file then says
 # what is deployed). Quoted so YAML can't read e.g. 1.10 as the number 1.1.
@@ -60,11 +62,11 @@ k8s-set-version:
 
 k8s-deploy: k8s-set-version k8s-apply
 	@for d in $(K8S_DEPLOYMENTS); do \
-		$(KUBECTL) -n ucenik rollout status deploy/$$d --timeout=10m || exit 1; \
+		$(KUBECTL) -n $(K8S_NS) rollout status deploy/$$d --timeout=10m || exit 1; \
 	done
 
 k8s-status:
-	$(KUBECTL) -n ucenik get pods,svc,pvc,ingress
+	$(KUBECTL) -n $(K8S_NS) get pods,svc,pvc,ingress
 
 # Frontend: http://ucenik.localhost:8080   API: http://api.ucenik.localhost:8080
 k8s-forward:

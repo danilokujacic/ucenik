@@ -1,0 +1,29 @@
+# default-deny-ingress closes every pod; this reopens exactly one door:
+# the ingress-nginx controller -> api, on the api's HTTP port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-ingress-controller
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # ONE list item holding both selectors = AND: "pods labelled
+        # ingress-nginx, in the ingress-nginx namespace". As two separate
+        # items (each with its own "-") it would be OR: any pod in that
+        # namespace, plus any ingress-nginx-labelled pod in ucenik-dev.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx   # set automatically on every namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx        # the controller pod's label
+      ports:
+        # The POD's port, not the Service's: the controller sends traffic
+        # straight to pod IPs (the Service's endpoints), so that's what the
+        # policy sees. `http` is the containerPort name in api.yaml (8000).
+        - port: http
+          protocol: TCP

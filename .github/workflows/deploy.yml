@@ -156,7 +156,7 @@ jobs:
             # The last k8s-deploy left its tag in the overlay (newTag: "x.y.z").
             # Undo just that edit so the checkout below isn't blocked by it.
             # Any OTHER local change stops the deploy here instead of being lost.
-            git restore k8s/overlays/local/kustomization.yaml
+            git restore k8s/overlays/development/kustomization.yaml
 
             # Check out exactly the tagged commit, so the manifests match the
             # images being deployed (main may already be ahead of the tag).
