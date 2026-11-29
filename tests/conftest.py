@@ -1,7 +1,9 @@
 import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 # testcontainers normally starts its own "Reaper" (Ryuk) container as a
@@ -136,6 +138,24 @@ async def _test_db():
         await close_redis()
 
 
+# Embedding model the test embedding_service loads - a small stand-in for
+# production's BAAI/bge-m3. bge-m3 needs 2-4GB of RAM once loaded, and on the
+# CI runner (alongside the Mongo/Redis/Chroma/MinIO containers above) that
+# got the subprocess OOM-killed. all-MiniLM-L6-v2 is ~90MB and needs ~200MB
+# of RAM. Fine for tests: they check that the pipeline works end to end, not
+# how good the retrieval is - the one real-embedding ranking assertion
+# (test_full_ingest_pipeline_end_to_end's "mitosis" query) is English
+# and easy. Its vectors are 384-dim instead of 1024, which is fine since the
+# Chroma container starts empty every session.
+#
+# Only the embedding service subprocess gets this - the app's own
+# settings.embedding_model (used by rag/chunker.py for its *tokenizer*, a
+# light download) stays bge-m3, so chunk sizes match production.
+#
+# Override to test against the real model: TEST_EMBEDDING_MODEL=BAAI/bge-m3
+TEST_EMBEDDING_MODEL = os.environ.get("TEST_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -166,41 +186,75 @@ async def _embedding_service():
     behavior when a plain module invocation does the same job.
     """
     port = _free_port()
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "uvicorn",
-        "ucenik.embedding_service.main:app",
-        "--port",
-        str(port),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    settings.embedding_service_url = f"http://127.0.0.1:{port}"
+    # stderr goes to a temp file rather than DEVNULL so that, if the service
+    # dies during startup, the failure message below can show *why* (a
+    # traceback, a model download error...) instead of just "it exited".
+    with tempfile.TemporaryFile() as log_file:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "ucenik.embedding_service.main:app",
+            "--port",
+            str(port),
+            stdout=subprocess.DEVNULL,
+            stderr=log_file,
+            # Env vars beat .env in pydantic-settings, so this wins over
+            # whatever EMBEDDING_MODEL a local .env sets.
+            env={**os.environ, "EMBEDDING_MODEL": TEST_EMBEDDING_MODEL},
+        )
+        settings.embedding_service_url = f"http://127.0.0.1:{port}"
 
-    deadline = time.monotonic() + 60  # first load pulls in the real ~2.3GB model - generous
-    try:
-        async with AsyncClient() as client:
-            while time.monotonic() < deadline:
-                if process.returncode is not None:
-                    raise RuntimeError("embedding_service subprocess exited before becoming ready")
-                try:
-                    response = await client.get(f"{settings.embedding_service_url}/health", timeout=2)
-                    if response.status_code == 200 and response.json().get("model_loaded"):
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(1)
-            else:
-                raise RuntimeError("embedding_service did not become ready within the timeout")
-
-        yield
-    finally:
-        process.terminate()
+        # Generous: covers a first-run model download, and loading the real
+        # bge-m3 if TEST_EMBEDDING_MODEL overrides it.
+        deadline = time.monotonic() + 60
         try:
-            await asyncio.wait_for(process.wait(), timeout=10)
-        except TimeoutError:
-            process.kill()
+            async with AsyncClient() as client:
+                while time.monotonic() < deadline:
+                    if process.returncode is not None:
+                        raise RuntimeError(_describe_early_exit(process.returncode, log_file))
+                    try:
+                        response = await client.get(f"{settings.embedding_service_url}/health", timeout=2)
+                        if response.status_code == 200 and response.json().get("model_loaded"):
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    await asyncio.sleep(1)
+                else:
+                    raise RuntimeError("embedding_service did not become ready within the timeout")
+
+            yield
+        finally:
+            # Only signal a process that's still running - terminate() on one
+            # that already exited raises ProcessLookupError, which would replace
+            # the real startup error above in pytest's output.
+            if process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=10)
+                except TimeoutError:
+                    process.kill()
+
+
+def _describe_early_exit(returncode: int, log_file) -> str:
+    """Builds the error message for an embedding_service that died before
+    becoming ready: the exit reason plus the tail of its stderr.
+
+    A negative returncode means the process was killed by that signal
+    (asyncio's convention): -9 is SIGKILL, which during model loading almost
+    always means the kernel OOM killer - the machine ran out of RAM.
+    """
+    if returncode < 0:
+        sig = signal.Signals(-returncode).name
+        reason = f"was killed by {sig}"
+        if sig == "SIGKILL":
+            reason += " (most likely the OOM killer - not enough free RAM to load the model)"
+    else:
+        reason = f"exited with code {returncode}"
+
+    log_file.seek(0)
+    tail = log_file.read().decode(errors="replace")[-3000:].strip()
+    return f"embedding_service subprocess {reason} before becoming ready.\n--- stderr tail ---\n{tail or '(empty)'}"
 
 
 @pytest_asyncio.fixture(autouse=True)

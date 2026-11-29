@@ -1,0 +1,168 @@
+name: Deployment
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  validate-tag:
+    name: Validate tag
+    runs-on: [self-hosted, linux, x64]
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve environment from tag
+        id: resolve
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          NUM='(0|[1-9][0-9]*)'
+          PROD_RE="^${NUM}\.${NUM}\.${NUM}$"
+          STAGE_RE="^${NUM}\.${NUM}\.${NUM}-rc\.${NUM}$"
+
+          if [[ "$TAG" =~ $PROD_RE ]]; then
+            ENVIRONMENT=prod
+          elif [[ "$TAG" =~ $STAGE_RE ]]; then
+            ENVIRONMENT=stage
+          else
+            echo "::error::Invalid tag '$TAG'. Expected X.Y.Z (prod) or X.Y.Z-rc.N (stage)."
+            exit 1
+          fi
+
+          echo "environment=$ENVIRONMENT" >> "$GITHUB_OUTPUT"
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+
+  # Gives the release tag to BOTH images (backend + frontend), pointing at
+  # images CI already built and scanned on main. Nothing is rebuilt, so the
+  # bytes that run in prod are exactly the ones that passed CI.
+  tag-image:
+    name: Tag ${{ matrix.app }} image ${{ needs.validate-tag.outputs.version }}
+    needs: validate-tag
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          # `paths` must match the `on.push.paths` filter of the app's build
+          # workflow: those are the files that cause a new image to be built.
+          - app: backend
+            suffix: ""
+            paths: src tests pyproject.toml uv.lock Dockerfile .dockerignore docker-compose*.yaml .github/workflows/deploy-backend.yml
+          - app: frontend
+            suffix: "-frontend"
+            paths: frontend .github/workflows/deploy-frontend.yml
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, to walk back to the last built commit
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The build workflows only run when their app's files change, and only
+      # for the newest commit of a push. So the tagged commit often has no
+      # image of its own (e.g. a frontend-only commit has no backend image).
+      # Walk back from the tagged commit to the newest one that HAS an image,
+      # and use it only if the app's files are identical between the two -
+      # otherwise that image is stale (build still running, or it failed).
+      - name: Find the image for this commit
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          SUFFIX: ${{ matrix.suffix }}
+          APP_PATHS: ${{ matrix.paths }}
+        run: |
+          IMAGE="${REGISTRY}/${GITHUB_REPOSITORY,,}${SUFFIX}"   # ghcr requires lowercase
+          read -ra paths <<< "$APP_PATHS"
+
+          for sha in $(git rev-list --first-parent -n 100 "$GITHUB_SHA"); do
+            docker buildx imagetools inspect "${IMAGE}:${sha}" > /dev/null 2>&1 || continue
+
+            if ! git diff --quiet "$sha" "$GITHUB_SHA" -- "${paths[@]}"; then
+              echo "::error::Newest ${IMAGE} image is for ${sha}, but ${{ matrix.app }} files changed after it. Wait for the ${{ matrix.app }} build on main to finish (or fix it), then re-run this job."
+              git diff --stat "$sha" "$GITHUB_SHA" -- "${paths[@]}"
+              exit 1
+            fi
+
+            echo "Tag ${VERSION} (${GITHUB_SHA}) uses ${IMAGE}:${sha}"
+            echo "SRC=${IMAGE}:${sha}" >> "$GITHUB_ENV"
+            echo "DST=${IMAGE}:${VERSION}" >> "$GITHUB_ENV"
+            exit 0
+          done
+
+          echo "::error::No ${IMAGE} image found for ${GITHUB_SHA} or its last 100 commits."
+          exit 1
+
+      - name: Retag image (no pull)
+        run: |
+          docker buildx imagetools create --tag "$DST" "$SRC"
+          docker buildx imagetools inspect "$DST"
+
+  # SSH into the VPS, check out the release tag there, and run
+  # `make k8s-deploy`, which writes the tag into the overlay and applies it.
+  # The changed image in the pod template is what rolls the pods.
+  #
+  # Secrets (repo-level, or per GitHub environment to send stage and prod to
+  # different machines): SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT,
+  # DEPLOY_PATH (the repo checkout on the VPS), and optionally SSH_FINGERPRINT
+  # (the VPS's SHA256 host key fingerprint; when set, the connection is
+  # refused if the host key doesn't match).
+  deploy:
+    name: Deploy ${{ needs.validate-tag.outputs.version }} to ${{ needs.validate-tag.outputs.environment }}
+    needs: [validate-tag, tag-image]
+    runs-on: [self-hosted, linux, x64]
+    environment: ${{ needs.validate-tag.outputs.environment }}
+    # One deploy per environment at a time; a newer tag waits, it doesn't
+    # cancel a rollout halfway through.
+    concurrency:
+      group: deploy-${{ needs.validate-tag.outputs.environment }}
+      cancel-in-progress: false
+    timeout-minutes: 40
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          envs: VERSION,DEPLOY_PATH
+          # Default is 10m, but k8s-deploy alone may wait up to 10m per
+          # Deployment for its rollout.
+          command_timeout: 35m
+          script: |
+            set -euo pipefail
+            cd "$DEPLOY_PATH"
+
+            # The last k8s-deploy left its tag in the overlay (newTag: "x.y.z").
+            # Undo just that edit so the checkout below isn't blocked by it.
+            # Any OTHER local change stops the deploy here instead of being lost.
+            git restore k8s/overlays/local/kustomization.yaml
+
+            # Check out exactly the tagged commit, so the manifests match the
+            # images being deployed (main may already be ahead of the tag).
+            # --force: pick up a tag that was moved to another commit.
+            git fetch --tags --force origin
+            git -c advice.detachedHead=false checkout "refs/tags/$VERSION"
+            echo "VPS repo now at $(git describe --tags) ($(git rev-parse --short HEAD))"
+
+            make k8s-deploy VERSION="$VERSION"
