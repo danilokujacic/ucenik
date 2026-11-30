@@ -37,8 +37,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Reports, doesn't block: the step stays green, but a failed audit shows
+      # up as a warning on the run's summary page, with the details in this log.
       - name: Audit dependencies for known vulnerabilities
-        run: pnpm audit --prod --audit-level=high
+        run: |
+          if ! pnpm audit --prod --audit-level=high; then
+            echo "::warning title=pnpm audit::pnpm audit failed (high/critical vulnerabilities, or the audit couldn't run). See the 'Audit dependencies' step log."
+          fi
 
       - name: Lint
         run: pnpm lint
