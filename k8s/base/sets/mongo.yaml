@@ -30,9 +30,26 @@ spec:
       labels:
         app.kubernetes.io/name: mongodb                   # must match selector.matchLabels
     spec:
+      # Run as the image's own `mongodb` user (uid/gid 999) from the start.
+      # Started as root, the entrypoint chowns /data/db and its own
+      # /proc/1/fd/1,2 and then drops to mongodb via gosu; that is what
+      # failed with "chown: cannot dereference '/proc/1/fd/1'". As non-root
+      # it skips that whole branch and starts mongod directly.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        runAsNonRoot: true
+        fsGroup: 999                   # kubelet makes the PVC group-writable for gid 999
+        fsGroupChangePolicy: OnRootMismatch   # only re-chown when the volume root is wrong (fast restarts)
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: mongodb
         image: mongo:8                 # was: nginx-slim
+        securityContext:
+          allowPrivilegeEscalation: false   # no gosu/setuid needed anymore
+          capabilities:
+            drop: ["ALL"]
         ports:
         - containerPort: 27017         # MongoDB's port (was 80)
           name: mongodb
