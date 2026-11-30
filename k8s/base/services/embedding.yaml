@@ -60,5 +60,5 @@ spec:
         resources:
             # Was 128Mi/1Gi: the model alone is bigger than 1Gi, so the pod
             # would be OOMKilled while loading.
-            requests: { cpu: 500m, memory: 2560Mi }
+            requests: { cpu: 200m, memory: 2560Mi }
             limits: { cpu: "2", memory: 3Gi }

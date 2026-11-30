@@ -16,9 +16,9 @@ kind: Deployment
 metadata:
   name: ucenik-api
 spec:
-  replicas: 2
-  # Rolling update: start 1 new pod, wait until it's Ready, then remove 1 old
-  # one. maxUnavailable 0 = capacity never drops below 2 during a deploy.
+  replicas: 1
+  # Rolling update: start 1 new pod, wait until it's Ready, then remove the old
+  # one. maxUnavailable 0 = there is always a Ready pod during a deploy.
   strategy:
     type: RollingUpdate
     rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
@@ -76,5 +76,5 @@ spec:
           initialDelaySeconds: 20
           periodSeconds: 20
         resources:
-            requests: { cpu: 500m, memory: 128Mi }
+            requests: { cpu: 200m, memory: 128Mi }
             limits: { cpu: "1", memory: 1Gi }
