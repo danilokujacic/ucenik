@@ -5,6 +5,8 @@ export interface FieldError {
   type: string;
 }
 
+
+const test = 'test';
 /**
  * Normalized shape every failed request throws as, whether the body was the
  * app's flat `{"detail": "<message>"}` or FastAPI's 422 field-error list.
