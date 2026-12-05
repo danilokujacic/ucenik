@@ -8,5 +8,10 @@
 # Secrets live next to this file, in the gitignored secrets.env and
 # ghcr-dockerconfig.json (templates: *.example), passed with --set-file.
 
+# http://ucenik.local/ -> frontend, http://ucenik.local/api/ -> api.
+# No TLS: locally there's no public DNS for Let's Encrypt to check.
 ingress:
   host: ucenik.local
+
+config:
+  FRONTEND_URL: "http://ucenik.local"

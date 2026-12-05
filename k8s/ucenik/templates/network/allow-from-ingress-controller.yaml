@@ -1,5 +1,6 @@
-# default-deny-ingress closes every pod; this reopens exactly one door:
-# the ingress-nginx controller -> api, on the api's HTTP port only.
+# default-deny-ingress closes every pod; this reopens exactly one door: the
+# ingress controller -> api and frontend, on their HTTP port only. Which pods
+# count as "the controller" is ingress.controller in values.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,24 +10,27 @@ metadata:
     {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   podSelector:
-    matchLabels:
-      app.kubernetes.io/name: api
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [api, frontend]
   policyTypes: [Ingress]
   ingress:
     - from:
-        # ONE list item holding both selectors = AND: "pods labelled
-        # ingress-nginx, in the ingress-nginx namespace". As two separate
-        # items (each with its own "-") it would be OR: any pod in that
-        # namespace, plus any ingress-nginx-labelled pod in this namespace.
+        # ONE list item holding both selectors = AND: "controller pods, in the
+        # controller's namespace". As two separate items (each with its own
+        # "-") it would be OR: any pod in that namespace, plus any pod with
+        # that label in this namespace.
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: ingress-nginx   # set automatically on every namespace
+              kubernetes.io/metadata.name: {{ .Values.ingress.controller.namespace }}   # set automatically on every namespace
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: ingress-nginx        # the controller pod's label
+              {{- toYaml .Values.ingress.controller.podLabels | nindent 14 }}
       ports:
         # The POD's port, not the Service's: the controller sends traffic
         # straight to pod IPs (the Service's endpoints), so that's what the
-        # policy sees. `http` is the containerPort name in api.yaml (8000).
+        # policy sees. `http` is the containerPort name on both pods: 8000 on
+        # the api, 3000 on the frontend.
         - port: http
           protocol: TCP

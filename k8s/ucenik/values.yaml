@@ -9,6 +9,7 @@ image:
   repository: ghcr.io/danilokujacic/ucenik
   # The deploy: `make k8s-deploy VERSION=1.4.0` passes
   # --set-string image.tag=1.4.0. Quoted so YAML can't read 1.10 as 1.1.
+  # The frontend uses the same tag: a release tags both images (deploy.yml).
   tag: "latest"
   # Empty = Kubernetes' default (Always for :latest, else IfNotPresent).
   # Never = only use an image already on the node (make k8s-build).
@@ -76,14 +77,41 @@ config:
   EMBEDDING_SERVICE_TIMEOUT_SECONDS: "60"
 
 # --- Ingress ------------------------------------------------------------------
+# One hostname per environment, split by path (longest prefix wins):
+#   https://<host>/api/...  -> api       (api.pathPrefix)
+#   https://<host>/...      -> frontend
+# The frontend is built with NEXT_PUBLIC_API_URL=/api, a relative URL, so the
+# same image works on every host, and browser -> API is same-origin (no CORS).
 ingress:
   className: nginx
-  # Hostname the API is served on. No default: every environment sets its own.
+  # No default: every environment sets its own.
   host: ""
+  # Extra annotations on the Ingress (controller-specific settings).
+  annotations: {}
+  tls:
+    # HTTPS with a certificate from cert-manager. Needs cert-manager and the
+    # ClusterIssuer below installed in the cluster (once, by hand).
+    enabled: false
+    clusterIssuer: letsencrypt-prod
+    # Secret cert-manager writes the certificate into.
+    secretName: ucenik-tls
+  # The ingress controller's pods: the only thing allowed to connect to the
+  # api and frontend (templates/network/allow-from-ingress-controller.yaml).
+  # ingress-nginx defaults; on k3s's Traefik it'd be namespace kube-system,
+  # label app.kubernetes.io/name: traefik.
+  controller:
+    namespace: ingress-nginx
+    podLabels:
+      app.kubernetes.io/name: ingress-nginx
 
 # --- App Deployments -----------------------------------------------------------
 api:
   replicas: 1
+  # Public path the Ingress sends to the api, unchanged. The api gets it as
+  # ROOT_PATH (FastAPI root_path) and routes /api/auth/login as /auth/login,
+  # so no controller-specific path rewrite is needed. Must match the /api
+  # the frontend image is built with.
+  pathPrefix: /api
   resources:
     requests: { cpu: 200m, memory: 128Mi }
     limits: { cpu: "1", memory: 1Gi }
@@ -106,6 +134,14 @@ llmProxy:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: "1", memory: 1Gi }
+
+frontend:
+  image:
+    repository: ghcr.io/danilokujacic/ucenik-frontend
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
 
 # --- Data stores (StatefulSets) -----------------------------------------------
 # `storage` only applies when the StatefulSet is first created: a StatefulSet's

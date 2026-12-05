@@ -25,15 +25,21 @@ embedding-service:
 # cluster. Docker runtime (so `minikube docker-env` works and images are built
 # straight into the node), Calico (so NetworkPolicies are actually enforced).
 K8S_PROFILE := ucenik
-KUBECTL := kubectl --context $(K8S_PROFILE)
-HELM := helm --kube-context $(K8S_PROFILE)
+# kubectl context to deploy to: the minikube profile locally. Override it
+# where the cluster's context has another name, e.g. K8S_CONTEXT=default on k3s.
+K8S_CONTEXT ?= $(K8S_PROFILE)
+KUBECTL := kubectl --context $(K8S_CONTEXT)
+HELM := helm --kube-context $(K8S_CONTEXT)
 # Which environment to deploy (k8s/environments/<K8S_ENV>/), and the
 # namespace it goes in. One Helm release, `ucenik`, per namespace.
+#   make k8s-deploy VERSION=1.4.0                      -> development, ucenik-dev
+#   make k8s-deploy VERSION=1.4.0 K8S_ENV=production   -> production, ucenik-prod
 K8S_ENV ?= development
-K8S_NS ?= ucenik-dev
+K8S_NS_development := ucenik-dev
+K8S_NS_production := ucenik-prod
+K8S_NS ?= $(K8S_NS_$(K8S_ENV))
 K8S_RELEASE := ucenik
 K8S_ENV_DIR := k8s/environments/$(K8S_ENV)
-FRONTEND_PUBLIC_API_URL := http://api.ucenik.localhost:8080
 
 # Chart defaults, then the environment's overrides, then the two gitignored,
 # hand-provisioned secret files (see k8s/README.md) as file contents.
@@ -59,11 +65,12 @@ k8s-build:
 	eval $$(minikube -p $(K8S_PROFILE) docker-env) && \
 		docker build -t ucenik-backend:local . && \
 		docker build -t ucenik-frontend:local \
-			--build-arg NEXT_PUBLIC_API_URL=$(FRONTEND_PUBLIC_API_URL) frontend
+			--build-arg NEXT_PUBLIC_API_URL=/api frontend
 
 # Print the manifests Helm would send, without touching the cluster.
 # Careful: that includes the Secrets (base64, not encrypted).
 k8s-template:
+	@test -d $(K8S_ENV_DIR) -a -n "$(K8S_NS)" || { echo "unknown K8S_ENV=$(K8S_ENV)" >&2; exit 1; }
 	helm template $(K8S_RELEASE) k8s/ucenik -n $(K8S_NS) $(HELM_VALUES) \
 		$(if $(VERSION),--set-string image.tag=$(VERSION))
 
@@ -72,6 +79,7 @@ k8s-template:
 # A namespace first deployed with Kustomize needs the one-time steps in
 # k8s/README.md ("Migrating from Kustomize") before this works.
 k8s-apply:
+	@test -d $(K8S_ENV_DIR) -a -n "$(K8S_NS)" || { echo "unknown K8S_ENV=$(K8S_ENV)" >&2; exit 1; }
 	$(HELM) upgrade --install $(K8S_RELEASE) k8s/ucenik -n $(K8S_NS) --create-namespace \
 		$(HELM_VALUES) $(if $(VERSION),--set-string image.tag=$(VERSION)) $(HELM_FLAGS)
 
@@ -91,7 +99,7 @@ k8s-history:
 k8s-status:
 	$(KUBECTL) -n $(K8S_NS) get pods,svc,pvc,ingress
 
-# The API (Ingress host ucenik.local):  curl -i -H 'Host: ucenik.local' http://localhost:8080/
+# Ingress host ucenik.local:  curl -i -H 'Host: ucenik.local' http://localhost:8080/api/
 k8s-forward:
 	$(KUBECTL) -n ingress-nginx port-forward svc/ingress-nginx-controller 8080:80
 

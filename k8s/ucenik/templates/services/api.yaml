@@ -54,6 +54,11 @@ spec:
         - configMapRef: { name: ucenik-config }
         # Secrets: only the keys this pod needs, one by one (_helpers.tpl).
         env:
+        # The Ingress forwards /api/auth/login unchanged; FastAPI's root_path
+        # makes it route as /auth/login (core/config.py). Not uvicorn's
+        # --root-path: that one assumes the proxy already stripped the prefix.
+        - name: ROOT_PATH
+          value: {{ .Values.api.pathPrefix | quote }}
         {{- include "ucenik.backendSecretEnv" . | nindent 8 }}
         # TCP, not HTTP: uvicorn only opens the port after startup has
         # connected to Mongo/Redis/MinIO, so "port open" already means ready,

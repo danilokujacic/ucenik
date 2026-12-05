@@ -1,0 +1,69 @@
+# Next.js standalone server (frontend/Dockerfile). It only serves pages and
+# JS: the browser then calls the API itself, at /api on the same host, so
+# this pod never talks to the api and needs no env or secrets.
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: frontend
+    {{- include "ucenik.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: frontend
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: frontend
+    {{- include "ucenik.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: frontend
+    spec:
+      # The image runs as user `app` (uid/gid 1001, frontend/Dockerfile).
+      # Saying so here lets Kubernetes refuse to start it as root.
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+      - name: ghcr-secret
+      containers:
+      - name: frontend
+        {{- include "ucenik.frontendImage" . | nindent 8 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        ports:
+        - name: http
+          containerPort: 3000
+        readinessProbe:
+          tcpSocket: { port: http }
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket: { port: http }
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        resources:
+          {{- toYaml .Values.frontend.resources | nindent 10 }}

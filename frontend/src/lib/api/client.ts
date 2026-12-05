@@ -2,9 +2,24 @@ import { tokenStorage } from "@/lib/auth/token-storage";
 import { ApiError, type FieldError } from "@/lib/errors";
 import type { AccessTokenResponse } from "@/lib/types/api";
 
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-export const WS_BASE_URL =
-  process.env.NEXT_PUBLIC_WS_URL ?? API_BASE_URL.replace(/^http/, "ws");
+// `||`, not `??`: the Docker build sets NEXT_PUBLIC_* to "" when a build arg
+// isn't passed, and an empty string must fall back too.
+// In Kubernetes this is "/api", a relative URL: the Ingress serves the API on
+// the page's own host (k8s/ucenik/values.yaml, ingress), so one image works
+// on every environment's hostname.
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+/** WebSocket base URL. NEXT_PUBLIC_WS_URL if set, else API_BASE_URL with
+ * http(s) -> ws(s). A relative API_BASE_URL ("/api") is resolved against the
+ * page's own origin, so https://ucenik.example.com + "/api" gives
+ * wss://ucenik.example.com/api. Browser-only (reads window.location). */
+export function wsBaseUrl(): string {
+  const explicit = process.env.NEXT_PUBLIC_WS_URL;
+  if (explicit) return explicit;
+  const url = new URL(API_BASE_URL, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href.replace(/\/$/, "");
+}
 
 // A single in-flight refresh is shared across concurrent 401s so a burst of
 // requests whose access token just expired doesn't fire N refresh calls.

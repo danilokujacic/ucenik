@@ -1,0 +1,31 @@
+# Production. Only what differs from the chart's defaults
+# (k8s/ucenik/values.yaml) goes here.
+#
+# Runs in namespace ucenik-prod (K8S_NS_production in the Makefile), on the
+# same cluster as development. Deploy: make k8s-deploy K8S_ENV=production VERSION=1.4.0
+#
+# Secrets live next to this file, in the gitignored secrets.env and
+# ghcr-dockerconfig.json (templates: *.example), passed with --set-file.
+# Use different values than development: separate databases, separate keys.
+
+ingress:
+  # TODO: the real domain. Its DNS A record must point at the VPS before
+  # cert-manager can get a certificate for it.
+  host: ucenik.example.com
+  tls:
+    enabled: true          # cert-manager + ClusterIssuer letsencrypt-prod must exist
+
+config:
+  # ENVIRONMENT stays `production` (the chart default): Swagger/ReDoc off.
+  # CORS origin. Browser -> API is same-origin through the Ingress, so
+  # this only matters for anything calling the API from another origin.
+  FRONTEND_URL: "https://ucenik.example.com"
+
+# Real data lives here: more room than the chart's defaults. Only applies
+# when the StatefulSets are first created (see the chart's values.yaml).
+mongodb:
+  storage: 20Gi
+minio:
+  storage: 50Gi
+chromadb:
+  storage: 10Gi

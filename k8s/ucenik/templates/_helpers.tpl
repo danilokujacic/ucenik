@@ -28,6 +28,14 @@ imagePullPolicy: {{ . }}
 {{- end }}
 {{- end }}
 
+{{/* The frontend image: its own repository, the same tag as the backend. */}}
+{{- define "ucenik.frontendImage" -}}
+image: {{ printf "%s:%s" .Values.frontend.image.repository (toString .Values.image.tag) | quote }}
+{{- with .Values.image.pullPolicy }}
+imagePullPolicy: {{ . }}
+{{- end }}
+{{- end }}
+
 {{/*
 Pod annotations holding a hash of the ConfigMap / app Secret. Edit a value,
 upgrade, the hash changes, the pod template changes, the pods restart with

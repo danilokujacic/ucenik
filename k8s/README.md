@@ -1,12 +1,16 @@
 # Kubernetes
 
-The backend stack - API, Celery worker, LLM proxy, embedding service, and
-Mongo/Redis/Chroma/MinIO - as one **Helm chart**. Local development still
-uses `docker compose up` for infra plus the app on your host (root README);
-this folder is for running everything containerized.
+The whole stack - frontend, API, Celery worker, LLM proxy, embedding
+service, and Mongo/Redis/Chroma/MinIO - as one **Helm chart**. Local
+development still uses `docker compose up` for infra plus the app on your
+host (root README); this folder is for running everything containerized.
 
-So far there is one environment, **development**: minikube locally, and the
-VPS that CI deploys to.
+Two environments, both deployed with the same chart:
+
+| Environment | Where | Namespace | Host | Deployed by |
+|---|---|---|---|---|
+| **development** | minikube locally, and the VPS | `ucenik-dev` | `ucenik.local` | `X.Y.Z-rc.N` tags |
+| **production** | the same VPS's cluster | `ucenik-prod` | `ucenik.example.com` (TODO) | `X.Y.Z` tags |
 
 ## Layout
 
@@ -21,14 +25,15 @@ k8s/
       secrets.yaml                 Secret `ucenik-secrets`, parsed from secrets.env
       image-pull-secret.yaml       Secret `ghcr-secret`, the GHCR pull login
       sets/                        StatefulSets: mongodb, redis, chromadb, minio
-      services/                    Deployments: api, worker, llm-proxy, embedding-service
-      network/                     Ingress + NetworkPolicies (deny-by-default + who may talk to whom)
+      services/                    Deployments: frontend, api, worker, llm-proxy, embedding-service
+      network/                     Ingress (/ and /api) + NetworkPolicies (deny-by-default + who may talk to whom)
       NOTES.txt                    printed after every install/upgrade
   environments/
     development/
       values.yaml                  what differs from the chart defaults
       secrets.env.example          template - the real secrets.env is gitignored
       ghcr-dockerconfig.json.example  template - the real file is gitignored
+    production/                    same three files: real domain, TLS, bigger volumes
 ```
 
 ### How Helm works here, in three ideas
@@ -90,17 +95,49 @@ make k8s-forward   # 4. (leave running) expose the ingress on localhost:8080
 If a file is missing, step 2 fails before touching the cluster, with
 `open k8s/environments/development/secrets.env: no such file or directory`.
 
-The Ingress serves the API on host `ucenik.local` (`ingress.host` in
-`environments/development/values.yaml`):
+The Ingress serves everything on host `ucenik.local` (`ingress.host` in
+`environments/development/values.yaml`), split by path:
+
+```
+http://ucenik.local/api/...   -> api        (longest prefix wins)
+http://ucenik.local/...       -> frontend
+```
+
+Add `127.0.0.1 ucenik.local` to `/etc/hosts` and open
+<http://ucenik.local:8080> in the browser. Or test the API with curl:
 
 ```bash
-curl -i -H 'Host: ucenik.local' http://localhost:8080/
+curl -i -H 'Host: ucenik.local' http://localhost:8080/api/
 # HTTP/1.1 404 Not Found ... {"detail":"Not Found"}
 ```
 
 That JSON 404 comes from FastAPI, so the request went all the way through
 ingress -> Service -> api pod. An HTML 404 would be nginx saying no Ingress
 rule matched the host.
+
+### Why `/api` on the same host
+
+`NEXT_PUBLIC_API_URL` is compiled into the frontend's JavaScript when the
+image is built, and a release reuses one image for every environment. So the
+image is built with the relative URL `/api`, and each environment's Ingress
+serves the API at `/api` on its own host. In production:
+
+1. The browser loads `https://ucenik.example.com/login` -> Ingress -> frontend pod.
+2. The page calls `fetch("/api/auth/login")`. Relative, so the browser sends it
+   to `https://ucenik.example.com/api/auth/login`: same origin, no CORS.
+3. The Ingress matches the longer prefix `/api` -> api pod, path unchanged.
+4. The api runs with `ROOT_PATH=/api` (FastAPI `root_path`, set from
+   `api.pathPrefix`), so `/api/auth/login` routes as `/auth/login`. Without
+   the prefix, `/auth/login` still works, which is what local dev uses.
+
+The same image on `ucenik.local` calls `http://ucenik.local/api/...`, the dev
+API. The planner WebSocket works the same way: `/api` is resolved against the
+page, giving `wss://ucenik.example.com/api/ws/plans/<id>`
+(`frontend/src/lib/api/client.ts`).
+
+The prefix is needed because the API and the frontend share path names: the
+frontend's page `/subjects/42` and the API's `/subjects/42` would otherwise
+collide.
 
 Swagger (`/docs`) is off: the chart's default `config.ENVIRONMENT` is
 `production`. To turn it on for development, add this to
@@ -129,8 +166,13 @@ deploy is "upgrade the release with a new tag":
 
 ```bash
 git tag 1.4.0 && git push --tags      # CI tags the images 1.4.0 (deploy.yml)
-make k8s-deploy VERSION=1.4.0         # helm upgrade --set-string image.tag=1.4.0 --wait
+make k8s-deploy VERSION=1.4.0         # development: helm upgrade --set-string image.tag=1.4.0 --wait
+make k8s-deploy VERSION=1.4.0 K8S_ENV=production   # production (namespace ucenik-prod)
 ```
+
+`K8S_ENV` picks the folder in `environments/` and, through the Makefile's
+`K8S_NS_<env>` lines, the namespace. `K8S_CONTEXT` picks the cluster
+(default `ucenik`, the minikube profile).
 
 What happens, step by step:
 
@@ -141,7 +183,8 @@ What happens, step by step:
    as long as no frontend file changed since. If one did (build still running
    or failed), the job fails; re-run it once the build is green.
 2. `make k8s-deploy` runs `helm upgrade` with `image.tag=1.4.0`. Helm renders
-   the 4 Deployments with `image: ghcr.io/danilokujacic/ucenik:1.4.0`.
+   the 4 backend Deployments with `image: ghcr.io/danilokujacic/ucenik:1.4.0`
+   and the frontend with `ghcr.io/danilokujacic/ucenik-frontend:1.4.0`.
 3. Kubernetes sees a different image in their pod templates and does a
    rolling update: new pod up and ready, then the old one removed. The
    StatefulSets (data stores) don't change, so they keep running.
@@ -175,8 +218,21 @@ optional `SSH_FINGERPRINT`) and runs, in `DEPLOY_PATH`:
 ```bash
 git fetch --tags --force origin
 git checkout refs/tags/1.4.0          # chart from the same commit as the images
-make k8s-deploy VERSION=1.4.0
+make k8s-deploy VERSION=1.4.0 K8S_ENV=production
 ```
+
+| Tag | GitHub environment | `K8S_ENV` | Namespace |
+|---|---|---|---|
+| `1.4.0-rc.1` | `stage` | `development` | `ucenik-dev` |
+| `1.4.0` | `prod` | `production` | `ucenik-prod` |
+
+Both run on the same VPS, so give each GitHub environment its own
+`DEPLOY_PATH` secret: two separate checkouts, e.g. `/srv/ucenik-dev` and
+`/srv/ucenik-prod`, each holding only its own environment's secret files.
+With one shared checkout, a stage deploy's `git checkout` could swap the
+chart out from under a prod deploy that's still running. Also turn on
+**Required reviewers** for the `prod` environment (Settings → Environments →
+prod), so a production deploy waits for your approval.
 
 So the VPS needs `helm` on the SSH user's `PATH`, and its checkout sits on a
 detached tag, not on `main`: `git pull` there won't work, so
@@ -191,12 +247,12 @@ That's the reason to use version tags.
 ### Testing code you haven't pushed
 
 `make k8s-build` builds both images straight into minikube as
-`ucenik-backend:local` / `ucenik-frontend:local`. Point the release at the
-backend one with values flags, no file edits:
+`ucenik-backend:local` / `ucenik-frontend:local`. Point the release at them
+with values flags, no file edits:
 
 ```bash
-make k8s-apply VERSION=local \
-  HELM_FLAGS="--set image.repository=ucenik-backend --set image.pullPolicy=Never"
+make k8s-apply VERSION=local HELM_FLAGS="--set image.repository=ucenik-backend \
+  --set frontend.image.repository=ucenik-frontend --set image.pullPolicy=Never"
 ```
 
 (`Never` = use the image already on the node; don't try to pull it.) After a
@@ -206,16 +262,17 @@ the `--set` flags, so `image.repository` returns to the chart default.
 
 ## How a request travels: worked example
 
-Say a client fetches a subject's documents:
+Say the browser fetches a subject's documents:
 
-1. It calls `http://ucenik.local/subjects/42/documents` (locally:
-   `curl -H 'Host: ucenik.local' http://localhost:8080/subjects/42/documents`).
+1. It calls `http://ucenik.local/api/subjects/42/documents` (locally:
+   `curl -H 'Host: ucenik.local' http://localhost:8080/api/subjects/42/documents`).
 2. `kubectl port-forward` (from `make k8s-forward`) passes it to the
    **ingress-nginx controller** pod (namespace `ingress-nginx`).
-3. The controller reads `templates/network/ingress.yaml`: host `ucenik.local`
-   -> Service `ucenik-api`, port 8000.
+3. The controller reads `templates/network/ingress.yaml`: host `ucenik.local`,
+   path prefix `/api` -> Service `ucenik-api`, port 8000.
 4. The **NetworkPolicy** `allow-from-ingress-controller` lets that connection
-   in. Everything else in the namespace is closed by `default-deny-ingress`.
+   in (it admits the controller to the api and frontend pods only).
+   Everything else in the namespace is closed by `default-deny-ingress`.
 5. Service `ucenik-api` forwards to the api pod. The pod reads documents from
    `mongodb:27017`, which works because `data-stores-from-backend` allows
    api/worker -> data stores.
@@ -389,17 +446,13 @@ Two things differ from GitHub-hosted runners:
 
 ## Not done yet
 
-- **Separate stage/prod environments.** Both `X.Y.Z` and `X.Y.Z-rc.N` tags
-  deploy the `development` environment to whatever `SSH_HOST` the GitHub
-  environment points at. Next: `environments/prod` and `environments/stage`
-  (their own `values.yaml` with the real hostname, TLS via cert-manager,
-  secrets from Sealed Secrets / External Secrets instead of a file), with the
-  deploy job passing `K8S_ENV=<env> K8S_NS=<namespace>`.
-- **Frontend.** There's no frontend Deployment in the chart yet. Also,
-  `NEXT_PUBLIC_API_URL` is compiled into the frontend bundle at build time,
-  from the repo's GitHub variables, so one image can't serve both stage and
-  prod. Options: build one frontend image per environment, or have the
-  frontend read the API URL at runtime.
+- **Production domain.** `environments/production/values.yaml` still has the
+  placeholder `ucenik.example.com` (host and `FRONTEND_URL`).
+- **The VPS cluster for production.** Production needs a cluster that's
+  reachable on ports 80/443 from the internet, with cert-manager and a
+  `letsencrypt-prod` ClusterIssuer installed once (TLS is on in
+  `environments/production/values.yaml`). Dev + prod together run two
+  embedding services (~3GB each), so the VPS needs about 16GB RAM.
 - **Backups.** `backup/*.sh` ran as compose services; they should become
   CronJobs.
 - **Logs/metrics.** Loki/Promtail/Grafana are still compose-only.

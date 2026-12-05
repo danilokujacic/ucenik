@@ -72,12 +72,14 @@ jobs:
           context: frontend
           load: true
           push: false
-          # NEXT_PUBLIC_* are inlined into the JS bundle at build time, so they
-          # must be known here, not at container start. Repository *variables*
-          # (not secrets) - they end up public in the browser anyway.
+          # NEXT_PUBLIC_* are inlined into the JS bundle at build time. "/api"
+          # is relative: in every environment the Ingress serves the API at
+          # /api on the frontend's own host (k8s/ucenik/values.yaml, ingress),
+          # so this one image works for development and production alike.
+          # NEXT_PUBLIC_WS_URL is left out: it's derived from this in the
+          # browser (frontend/src/lib/api/client.ts).
           build-args: |
-            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
-            NEXT_PUBLIC_WS_URL=${{ vars.NEXT_PUBLIC_WS_URL }}
+            NEXT_PUBLIC_API_URL=/api
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.sha }}
             ${{ steps.image.outputs.name }}:latest

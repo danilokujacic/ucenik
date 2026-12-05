@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { requestWsTicket } from "@/lib/api/auth";
-import { WS_BASE_URL } from "@/lib/api/client";
+import { wsBaseUrl } from "@/lib/api/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { PlannerWsEvent } from "@/lib/types/api";
 
@@ -46,7 +46,7 @@ export function usePlannerSocket(subjectId: string, planId: string) {
       if (cancelled) return;
 
       setStatus("connecting");
-      const ws = new WebSocket(`${WS_BASE_URL}/ws/plans/${planId}?ticket=${encodeURIComponent(ticket)}`);
+      const ws = new WebSocket(`${wsBaseUrl()}/ws/plans/${planId}?ticket=${encodeURIComponent(ticket)}`);
       socketRef.current = ws;
 
       ws.onopen = () => {

@@ -115,8 +115,18 @@ jobs:
 
   # SSH into the VPS, check out the release tag there, and run
   # `make k8s-deploy`, which does `helm upgrade` with image.tag=<the tag>.
-  # The changed image in the pod template is what rolls the pods. The VPS
-  # needs `helm` on PATH and the secret files in k8s/environments/development/.
+  # The changed image in the pod template is what rolls the pods.
+  #
+  #   X.Y.Z-rc.N -> GitHub environment `stage` -> K8S_ENV=development (ucenik-dev)
+  #   X.Y.Z      -> GitHub environment `prod`  -> K8S_ENV=production  (ucenik-prod)
+  #
+  # The VPS needs `helm` on PATH and the secret files in
+  # k8s/environments/<K8S_ENV>/ of the checkout at DEPLOY_PATH.
+  #
+  # Both environments are on the same VPS, so give `prod` its own DEPLOY_PATH
+  # (a second checkout, as an environment secret). With one shared checkout,
+  # a stage deploy's `git checkout` could swap the chart under a running
+  # prod deploy - the concurrency group below is per environment.
   #
   # Secrets (repo-level, or per GitHub environment to send stage and prod to
   # different machines): SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT,
@@ -139,6 +149,7 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           VERSION: ${{ needs.validate-tag.outputs.version }}
+          K8S_ENV: ${{ needs.validate-tag.outputs.environment == 'prod' && 'production' || 'development' }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -146,9 +157,9 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT }}
           fingerprint: ${{ secrets.SSH_FINGERPRINT }}
-          envs: VERSION,DEPLOY_PATH
-          # Default is 10m, but k8s-deploy alone may wait up to 10m per
-          # Deployment for its rollout.
+          envs: VERSION,K8S_ENV,DEPLOY_PATH
+          # Default is 10m, but k8s-deploy's `helm upgrade --wait` alone may
+          # wait up to 15m for the pods to become ready.
           command_timeout: 35m
           script: |
             set -euo pipefail
@@ -170,4 +181,4 @@ jobs:
             git -c advice.detachedHead=false checkout "refs/tags/$VERSION"
             echo "VPS repo now at $(git describe --tags) ($(git rev-parse --short HEAD))"
 
-            make k8s-deploy VERSION="$VERSION"
+            make k8s-deploy VERSION="$VERSION" K8S_ENV="$K8S_ENV"

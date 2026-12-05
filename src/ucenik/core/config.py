@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     # No CORS middleware without this - see core/config.py usage in main.py.
     frontend_url: str = "http://localhost:3000"
 
+    # Public path prefix the API is served under, e.g. "/api" in Kubernetes,
+    # where the Ingress sends https://<host>/api/... here and the rest of the
+    # host to the frontend. The proxy does NOT strip the prefix: FastAPI's
+    # root_path makes /api/auth/login route as /auth/login (and /auth/login
+    # still works too). Empty = served at / (local dev).
+    root_path: str = ""
+
     @property
     def cors_allowed_origins(self) -> list[str]:
         return [origin.strip() for origin in self.frontend_url.split(",") if origin.strip()]

@@ -38,6 +38,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     lifespan=lifespan,
+    # "/api" behind the Kubernetes Ingress - see core/config.py.
+    root_path=settings.root_path,
     # Swagger/ReDoc/raw schema off in production - roadmap §17. Not just
     # security-through-obscurity: /docs' "Try it out" is a live authenticated
     # client against real data, and the raw schema hands an attacker the
