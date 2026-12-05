@@ -17,12 +17,16 @@ app.kubernetes.io/part-of: ucenik
 {{- end }}
 
 {{/*
-The backend image (api, worker, llm-proxy, embedding all run it).
-`--set-string image.tag=1.4.0` is the deploy: a new tag in the pod template
-is what rolls the pods.
+The image tag: image.tag if set, else the chart's appVersion. A new tag in
+the pod template is what rolls the pods.
 */}}
+{{- define "ucenik.imageTag" -}}
+{{- toString (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- end }}
+
+{{/* The backend image (api, worker, llm-proxy, embedding all run it). */}}
 {{- define "ucenik.image" -}}
-image: {{ printf "%s:%s" .Values.image.repository (toString .Values.image.tag) | quote }}
+image: {{ printf "%s:%s" .Values.image.repository (include "ucenik.imageTag" .) | quote }}
 {{- with .Values.image.pullPolicy }}
 imagePullPolicy: {{ . }}
 {{- end }}
@@ -30,7 +34,7 @@ imagePullPolicy: {{ . }}
 
 {{/* The frontend image: its own repository, the same tag as the backend. */}}
 {{- define "ucenik.frontendImage" -}}
-image: {{ printf "%s:%s" .Values.frontend.image.repository (toString .Values.image.tag) | quote }}
+image: {{ printf "%s:%s" .Values.frontend.image.repository (include "ucenik.imageTag" .) | quote }}
 {{- with .Values.image.pullPolicy }}
 imagePullPolicy: {{ . }}
 {{- end }}

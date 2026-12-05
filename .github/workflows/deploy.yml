@@ -12,6 +12,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  HELM_VERSION: v4.3.2
 
 jobs:
   validate-tag:
@@ -113,29 +114,76 @@ jobs:
           docker buildx imagetools create --tag "$DST" "$SRC"
           docker buildx imagetools inspect "$DST"
 
-  # SSH into the VPS, check out the release tag there, and run
-  # `make k8s-deploy`, which does `helm upgrade` with image.tag=<the tag>.
-  # The changed image in the pod template is what rolls the pods.
+  # Packages k8s/ucenik with version AND appVersion = the tag, and pushes it
+  # next to the images:
+  #   oci://ghcr.io/danilokujacic/charts/ucenik:1.4.0
+  # appVersion is the chart's default image tag, so this chart runs exactly
+  # the images tag-image gives the same tag. One version number = templates
+  # + backend image + frontend image.
+  publish-chart:
+    name: Publish chart ${{ needs.validate-tag.outputs.version }}
+    needs: validate-tag
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # Same check as k8s-validate.yml, again here because a tag can point at
+      # a commit whose validate run hasn't finished (or failed).
+      - name: Lint every environment
+        shell: bash
+        run: |
+          for dir in k8s/environments/*/; do
+            helm lint --strict k8s/ucenik -f "${dir}values.yaml" \
+              --set-file "secretsEnv=${dir}secrets.env.example" \
+              --set-file "ghcrDockerConfig=${dir}ghcr-dockerconfig.json.example"
+          done
+
+      # The registry login goes to a file in RUNNER_TEMP (wiped after the job),
+      # not ~/.config/helm: this self-hosted runner keeps its home directory
+      # between runs, and the token shouldn't stay there.
+      - name: Package and push
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg_config="$RUNNER_TEMP/helm-registry.json"
+          helm registry login "$REGISTRY" --registry-config "$reg_config" \
+            --username "$GHCR_USER" --password-stdin <<< "$GHCR_TOKEN"
+          helm package k8s/ucenik --version "$VERSION" --app-version "$VERSION" \
+            --destination "$RUNNER_TEMP/chart"
+          helm push "$RUNNER_TEMP/chart/ucenik-${VERSION}.tgz" \
+            "oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/charts" --registry-config "$reg_config"
+
+  # Installs the released chart from the registry on the VPS. The VPS needs no
+  # git checkout: it pulls oci://.../ucenik:<tag>, and the only files it keeps
+  # are the hand-provisioned secrets.
   #
-  #   X.Y.Z-rc.N -> GitHub environment `stage` -> K8S_ENV=development (ucenik-dev)
-  #   X.Y.Z      -> GitHub environment `prod`  -> K8S_ENV=production  (ucenik-prod)
+  #   X.Y.Z-rc.N -> GitHub environment `stage` -> development (ucenik-dev)
+  #   X.Y.Z      -> GitHub environment `prod`  -> production  (ucenik-prod)
   #
-  # The VPS needs `helm` on PATH and the secret files in
-  # k8s/environments/<K8S_ENV>/ of the checkout at DEPLOY_PATH.
+  # On the VPS, in DEPLOY_PATH/k8s/environments/<development|production>/:
+  #   secrets.env, ghcr-dockerconfig.json   (by hand; the token in the latter
+  #                                          also lets helm pull the chart)
+  # The environment's values.yaml is sent from this commit with each deploy,
+  # so it always matches the chart version; nothing is written to DEPLOY_PATH.
   #
-  # Both environments are on the same VPS, so give `prod` its own DEPLOY_PATH
-  # (a second checkout, as an environment secret). With one shared checkout,
-  # a stage deploy's `git checkout` could swap the chart under a running
-  # prod deploy - the concurrency group below is per environment.
-  #
-  # Secrets (repo-level, or per GitHub environment to send stage and prod to
-  # different machines): SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT,
-  # DEPLOY_PATH (the repo checkout on the VPS), and optionally SSH_FINGERPRINT
+  # Secrets (repo-level, or per GitHub environment): SSH_HOST, SSH_USER,
+  # SSH_PRIVATE_KEY, SSH_PORT, DEPLOY_PATH, and optionally SSH_FINGERPRINT
   # (the VPS's SHA256 host key fingerprint; when set, the connection is
-  # refused if the host key doesn't match).
+  # refused if the host key doesn't match). Optional variable K8S_CONTEXT:
+  # the kubectl context on the VPS (default `ucenik`).
   deploy:
     name: Deploy ${{ needs.validate-tag.outputs.version }} to ${{ needs.validate-tag.outputs.environment }}
-    needs: [validate-tag, tag-image]
+    needs: [validate-tag, tag-image, publish-chart]
     runs-on: [self-hosted, linux, x64]
     environment: ${{ needs.validate-tag.outputs.environment }}
     # One deploy per environment at a time; a newer tag waits, it doesn't
@@ -144,12 +192,31 @@ jobs:
       group: deploy-${{ needs.validate-tag.outputs.environment }}
       cancel-in-progress: false
     timeout-minutes: 40
+    env:
+      # Same mapping as K8S_NS_<env> in the Makefile.
+      K8S_ENV: ${{ needs.validate-tag.outputs.environment == 'prod' && 'production' || 'development' }}
+      K8S_NS: ${{ needs.validate-tag.outputs.environment == 'prod' && 'ucenik-prod' || 'ucenik-dev' }}
+      K8S_CONTEXT: ${{ vars.K8S_CONTEXT || 'ucenik' }}
     steps:
+      # Only for k8s/environments/<env>/values.yaml.
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: k8s/environments
+
+      - name: Prepare values and chart reference
+        id: prep
+        shell: bash
+        run: |
+          echo "values_b64=$(base64 -w0 "k8s/environments/${K8S_ENV}/values.yaml")" >> "$GITHUB_OUTPUT"
+          echo "chart=oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/charts/ucenik" >> "$GITHUB_OUTPUT"
+
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1
         env:
           VERSION: ${{ needs.validate-tag.outputs.version }}
-          K8S_ENV: ${{ needs.validate-tag.outputs.environment == 'prod' && 'production' || 'development' }}
+          CHART: ${{ steps.prep.outputs.chart }}
+          VALUES_B64: ${{ steps.prep.outputs.values_b64 }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -157,28 +224,25 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT }}
           fingerprint: ${{ secrets.SSH_FINGERPRINT }}
-          envs: VERSION,K8S_ENV,DEPLOY_PATH
-          # Default is 10m, but k8s-deploy's `helm upgrade --wait` alone may
-          # wait up to 15m for the pods to become ready.
+          envs: VERSION,CHART,VALUES_B64,DEPLOY_PATH,K8S_ENV,K8S_NS,K8S_CONTEXT
+          # Default is 10m, but `helm upgrade --wait` alone may wait up to 15m
+          # for the pods to become ready.
           command_timeout: 35m
           script: |
             set -euo pipefail
-            cd "$DEPLOY_PATH"
+            secrets_dir="$DEPLOY_PATH/k8s/environments/$K8S_ENV"
 
-            # Kustomize-era deploys edited this file in place (newTag: "x.y.z").
-            # Undo that edit so the checkout below isn't blocked by it; once the
-            # VPS is on Helm the file no longer exists. Helm deploys edit no
-            # tracked file, so any OTHER local change stops the deploy here
-            # instead of being lost.
-            if [ -f k8s/overlays/development/kustomization.yaml ]; then
-              git restore k8s/overlays/development/kustomization.yaml
-            fi
+            # values.yaml from the tagged commit, only for this run.
+            values=$(mktemp)
+            trap 'rm -f "$values"' EXIT
+            printf '%s' "$VALUES_B64" | base64 -d > "$values"
 
-            # Check out exactly the tagged commit, so the manifests match the
-            # images being deployed (main may already be ahead of the tag).
-            # --force: pick up a tag that was moved to another commit.
-            git fetch --tags --force origin
-            git -c advice.detachedHead=false checkout "refs/tags/$VERSION"
-            echo "VPS repo now at $(git describe --tags) ($(git rev-parse --short HEAD))"
-
-            make k8s-deploy VERSION="$VERSION" K8S_ENV="$K8S_ENV"
+            # --registry-config: log in to GHCR for the chart pull with the
+            # same docker-config file the cluster uses for the images.
+            helm upgrade --install ucenik "$CHART" --version "$VERSION" \
+              --kube-context "$K8S_CONTEXT" -n "$K8S_NS" --create-namespace \
+              --registry-config "$secrets_dir/ghcr-dockerconfig.json" \
+              -f "$values" \
+              --set-file "secretsEnv=$secrets_dir/secrets.env" \
+              --set-file "ghcrDockerConfig=$secrets_dir/ghcr-dockerconfig.json" \
+              --wait --timeout 15m

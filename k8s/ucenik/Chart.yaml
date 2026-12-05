@@ -2,8 +2,10 @@ apiVersion: v2
 name: ucenik
 description: The whole ucenik stack - API, Celery worker, LLM proxy, embedding service and the Mongo/Redis/Chroma/MinIO StatefulSets.
 type: application
-# Version of the chart (the templates). Bump it when templates change.
-version: 0.1.0
-# Not used for the image tag: that's `image.tag` in values, set per deploy
-# with `make k8s-deploy VERSION=...`.
+# A release overwrites both with the git tag: deploy.yml runs
+#   helm package k8s/ucenik --version 1.4.0 --app-version 1.4.0
+# and pushes the result to oci://ghcr.io/danilokujacic/charts/ucenik:1.4.0.
+# These values only apply to the chart straight from this folder (make k8s-*).
+version: 0.0.0-dev
+# The image tag when image.tag is empty: chart 1.4.0 runs images 1.4.0.
 appVersion: "latest"

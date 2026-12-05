@@ -83,8 +83,10 @@ k8s-apply:
 	$(HELM) upgrade --install $(K8S_RELEASE) k8s/ucenik -n $(K8S_NS) --create-namespace \
 		$(HELM_VALUES) $(if $(VERSION),--set-string image.tag=$(VERSION)) $(HELM_FLAGS)
 
-# Deploy a release that CI has already published to GHCR (deploy.yml tags
-# both images when you push a git tag):  make k8s-deploy VERSION=1.4.0
+# Deploy images that CI has already published to GHCR (deploy.yml tags both
+# images when you push a git tag):  make k8s-deploy VERSION=1.4.0
+# Uses the chart from this folder. CI's deploy job installs the released
+# chart from oci://ghcr.io/danilokujacic/charts/ucenik instead (k8s/README.md).
 # The new tag lands in the Deployments' pod template, and that change is what
 # makes Kubernetes roll the pods. --wait blocks until every Deployment and
 # StatefulSet is ready again (fails after 15m, e.g. on ImagePullBackOff).

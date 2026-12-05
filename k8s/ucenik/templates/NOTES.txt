@@ -1,4 +1,4 @@
-ucenik {{ .Values.image.tag }} -> namespace {{ .Release.Namespace }} (revision {{ .Release.Revision }})
+ucenik {{ include "ucenik.imageTag" . }} (chart {{ .Chart.Version }}) -> namespace {{ .Release.Namespace }} (revision {{ .Release.Revision }})
 
   Pods:      kubectl -n {{ .Release.Namespace }} get pods
   API:       http://{{ .Values.ingress.host }}/  (through the {{ .Values.ingress.className }} ingress)

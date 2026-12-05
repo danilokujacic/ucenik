@@ -160,84 +160,121 @@ cluster and **all data in it**).
 
 ### Which version runs: releases
 
-The image tag is the value `image.tag`. Kubernetes never watches the
-registry: pods only change when the tag in the pod template changes. So a
-deploy is "upgrade the release with a new tag":
+A release is **one version number** for three artifacts, all in GHCR:
+
+```
+ghcr.io/danilokujacic/ucenik:1.4.0            backend image
+ghcr.io/danilokujacic/ucenik-frontend:1.4.0   frontend image
+ghcr.io/danilokujacic/charts/ucenik:1.4.0     the Helm chart (OCI artifact)
+```
+
+The chart picks its images by itself: `image.tag` is empty by default, which
+means "the chart's `appVersion`", and a release packages the chart with
+`--app-version 1.4.0`. So installing chart 1.4.0 runs images 1.4.0, and the
+version in `helm history` says which templates *and* which images run.
+
+Git stays the source (you edit `k8s/ucenik/`); the registry holds the
+released, immutable copies, the same split as for the images.
 
 ```bash
-git tag 1.4.0 && git push --tags      # CI tags the images 1.4.0 (deploy.yml)
-make k8s-deploy VERSION=1.4.0         # development: helm upgrade --set-string image.tag=1.4.0 --wait
-make k8s-deploy VERSION=1.4.0 K8S_ENV=production   # production (namespace ucenik-prod)
+git tag 1.4.0 && git push --tags      # CI: tag images, publish chart, deploy (deploy.yml)
+```
+
+What happens, step by step:
+
+1. `deploy.yml` runs on the tag (`X.Y.Z` = prod, `X.Y.Z-rc.N` = stage).
+2. **tag-image**: for each image it finds the build CI already made on main
+   for that commit and adds the tag `1.4.0` to it. Nothing is rebuilt. If the
+   tagged commit didn't change the frontend, the frontend's newest build is
+   used instead, as long as no frontend file changed since. If one did (build
+   still running or failed), the job fails; re-run it once the build is green.
+3. **publish-chart**: `helm lint`, then
+   `helm package k8s/ucenik --version 1.4.0 --app-version 1.4.0` and
+   `helm push` to `oci://ghcr.io/danilokujacic/charts`.
+4. **deploy**: SSHes into the VPS and runs
+   `helm upgrade --install ucenik oci://ghcr.io/danilokujacic/charts/ucenik --version 1.4.0 ...`
+   with the environment's `values.yaml` (sent from the tagged commit) and the
+   VPS's own secret files. Helm renders the 4 backend Deployments with
+   `ghcr.io/danilokujacic/ucenik:1.4.0` and the frontend with
+   `ghcr.io/danilokujacic/ucenik-frontend:1.4.0`.
+5. Kubernetes sees a different image in the pod templates and does a rolling
+   update: new pod up and ready, then the old one removed. The StatefulSets
+   (data stores) don't change, so they keep running.
+6. `--wait` makes Helm block until every Deployment and StatefulSet is ready
+   again. If that takes over 15 minutes (e.g. `ImagePullBackOff`), the command
+   fails and the revision is marked `failed`.
+
+| Tag | GitHub environment | Environment values | Namespace |
+|---|---|---|---|
+| `1.4.0-rc.1` | `stage` | `environments/development/values.yaml` | `ucenik-dev` |
+| `1.4.0` | `prod` | `environments/production/values.yaml` | `ucenik-prod` |
+
+Turn on **Required reviewers** for the `prod` environment (Settings →
+Environments → prod), so a production deploy waits for your approval.
+
+#### What the VPS needs
+
+No git checkout: it only pulls the chart. The deploy job needs:
+
+- `helm` (v4) on the SSH user's `PATH`, and the kubectl context
+  `ucenik` (or set the repo variable `K8S_CONTEXT` to the context's name)
+- in `DEPLOY_PATH/k8s/environments/<development|production>/`, by hand:
+  `secrets.env` and `ghcr-dockerconfig.json`. The GHCR token in the latter
+  needs `read:packages`. It's used twice: by the cluster to pull images, and
+  by helm (`--registry-config`) to pull the chart.
+
+One `DEPLOY_PATH` serves both environments: a deploy only reads from it.
+
+#### By hand, without CI
+
+Deploy a released version on the VPS (what the deploy job runs):
+
+```bash
+cd "$DEPLOY_PATH"
+d=k8s/environments/production
+helm upgrade --install ucenik oci://ghcr.io/danilokujacic/charts/ucenik --version 1.4.0 \
+  --kube-context ucenik -n ucenik-prod --registry-config $d/ghcr-dockerconfig.json \
+  -f production-values.yaml \
+  --set-file secretsEnv=$d/secrets.env --set-file ghcrDockerConfig=$d/ghcr-dockerconfig.json --wait
+```
+
+(`production-values.yaml`: a copy of `k8s/environments/production/values.yaml`
+from the same tag.) To look inside a released chart:
+`helm pull oci://ghcr.io/danilokujacic/charts/ucenik --version 1.4.0 --untar`.
+
+Locally, `make k8s-deploy` uses the chart straight from `k8s/ucenik/` and
+sets the image tag with `--set-string image.tag`:
+
+```bash
+make k8s-deploy VERSION=1.4.0                      # development, namespace ucenik-dev
+make k8s-deploy VERSION=1.4.0 K8S_ENV=production   # production, namespace ucenik-prod
 ```
 
 `K8S_ENV` picks the folder in `environments/` and, through the Makefile's
 `K8S_NS_<env>` lines, the namespace. `K8S_CONTEXT` picks the cluster
 (default `ucenik`, the minikube profile).
 
-What happens, step by step:
-
-1. `deploy.yml` runs on the tag (`X.Y.Z` = prod, `X.Y.Z-rc.N` = stage). For
-   each image it finds the build CI already made on main for that commit and
-   adds the tag `1.4.0` to it. Nothing is rebuilt. If the tagged commit
-   didn't change the frontend, the frontend's newest build is used instead,
-   as long as no frontend file changed since. If one did (build still running
-   or failed), the job fails; re-run it once the build is green.
-2. `make k8s-deploy` runs `helm upgrade` with `image.tag=1.4.0`. Helm renders
-   the 4 backend Deployments with `image: ghcr.io/danilokujacic/ucenik:1.4.0`
-   and the frontend with `ghcr.io/danilokujacic/ucenik-frontend:1.4.0`.
-3. Kubernetes sees a different image in their pod templates and does a
-   rolling update: new pod up and ready, then the old one removed. The
-   StatefulSets (data stores) don't change, so they keep running.
-4. `--wait` makes Helm block until every Deployment and StatefulSet is ready
-   again. If that takes over 15 minutes (e.g. `ImagePullBackOff` on a tag that
-   doesn't exist), the command fails and the revision is marked `failed`.
+#### History and rollback
 
 Nothing in the repo is edited by a deploy. What's deployed lives in the
 release history:
 
 ```bash
 make k8s-history
-# REVISION  STATUS      DESCRIPTION
-# 4         superseded  Upgrade complete      <- 1.3.0
-# 5         deployed    Upgrade complete      <- 1.4.0
+# REVISION  CHART          STATUS      DESCRIPTION
+# 4         ucenik-1.3.0   superseded  Upgrade complete
+# 5         ucenik-1.4.0   deployed    Upgrade complete
 ```
 
-Rollback: `make k8s-deploy VERSION=1.3.0`, or
-`helm --kube-context ucenik -n ucenik-dev rollback ucenik 4` (which also
-restores that revision's config and secrets).
+Rollback: re-run the deploy job of the old tag's workflow run (GitHub →
+Actions), or on the VPS `helm --kube-context ucenik -n ucenik-prod rollback
+ucenik 4`, which re-sends revision 4 exactly: chart 1.3.0, images 1.3.0, and
+that revision's config and secrets.
 
 A plain `make k8s-apply` (e.g. after editing `secrets.env`) keeps the tag
 that's running: the Makefile reads it off the `ucenik-api` Deployment and
-passes it as `VERSION`. On an empty cluster it falls back to the chart
-default, `latest`.
-
-On the VPS, CI does this for you: the `deploy` job in `deploy.yml` SSHes in
-(secrets `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`, `SSH_PORT`, `DEPLOY_PATH`,
-optional `SSH_FINGERPRINT`) and runs, in `DEPLOY_PATH`:
-
-```bash
-git fetch --tags --force origin
-git checkout refs/tags/1.4.0          # chart from the same commit as the images
-make k8s-deploy VERSION=1.4.0 K8S_ENV=production
-```
-
-| Tag | GitHub environment | `K8S_ENV` | Namespace |
-|---|---|---|---|
-| `1.4.0-rc.1` | `stage` | `development` | `ucenik-dev` |
-| `1.4.0` | `prod` | `production` | `ucenik-prod` |
-
-Both run on the same VPS, so give each GitHub environment its own
-`DEPLOY_PATH` secret: two separate checkouts, e.g. `/srv/ucenik-dev` and
-`/srv/ucenik-prod`, each holding only its own environment's secret files.
-With one shared checkout, a stage deploy's `git checkout` could swap the
-chart out from under a prod deploy that's still running. Also turn on
-**Required reviewers** for the `prod` environment (Settings → Environments →
-prod), so a production deploy waits for your approval.
-
-So the VPS needs `helm` on the SSH user's `PATH`, and its checkout sits on a
-detached tag, not on `main`: `git pull` there won't work, so
-`git checkout main` first if you need it. A hand edit to any tracked file
-makes the checkout fail (and the deploy stop) rather than being thrown away.
+passes it as `VERSION`. On an empty cluster it falls back to the chart's
+`appVersion`, `latest`.
 
 `latest` is pushed by CI on every push to main, but `helm upgrade` can't see a
 change in it (the text `latest` stays the same), so after a new main build

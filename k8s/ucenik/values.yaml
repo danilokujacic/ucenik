@@ -7,10 +7,12 @@
 # Backend image: api, worker, llm-proxy and embedding-service all run it.
 image:
   repository: ghcr.io/danilokujacic/ucenik
-  # The deploy: `make k8s-deploy VERSION=1.4.0` passes
-  # --set-string image.tag=1.4.0. Quoted so YAML can't read 1.10 as 1.1.
+  # Empty = the chart's appVersion. A released chart (oci://.../ucenik:1.4.0)
+  # has appVersion 1.4.0, so it runs the images tagged 1.4.0 - one version
+  # number for templates and images. From this folder appVersion is `latest`;
+  # `make k8s-deploy VERSION=1.4.0` overrides it with --set-string image.tag.
   # The frontend uses the same tag: a release tags both images (deploy.yml).
-  tag: "latest"
+  tag: ""
   # Empty = Kubernetes' default (Always for :latest, else IfNotPresent).
   # Never = only use an image already on the node (make k8s-build).
   pullPolicy: ""
