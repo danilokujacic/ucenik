@@ -1,0 +1,8 @@
+# Files Helm leaves out of the chart. Secrets never live in here: they're
+# passed with --set-file from k8s/environments/<env>/.
+.DS_Store
+*.swp
+*.bak
+*.tmp
+*.orig
+*~

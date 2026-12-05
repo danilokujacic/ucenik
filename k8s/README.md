@@ -1,46 +1,80 @@
 # Kubernetes
 
-The whole stack - API, Celery worker, LLM proxy, embedding service, frontend,
-and Mongo/Redis/Chroma/MinIO - as Kubernetes manifests, organized with
-Kustomize. This replaces the old `docker-compose.prod.yaml` + nginx-certbot
-deploy. Local development still uses `docker compose up` for infra plus the
-app on your host (root README); this folder is for running everything
-containerized.
+The backend stack - API, Celery worker, LLM proxy, embedding service, and
+Mongo/Redis/Chroma/MinIO - as one **Helm chart**. Local development still
+uses `docker compose up` for infra plus the app on your host (root README);
+this folder is for running everything containerized.
 
-So far there is one environment: **local**, on minikube.
+So far there is one environment, **development**: minikube locally, and the
+VPS that CI deploys to.
 
 ## Layout
 
 ```
 k8s/
-  base/                       same in every environment
-    kustomization.yaml        lists resources + generates the ucenik-config ConfigMap
-    namespace.yaml            everything lives in namespace `ucenik`
-    networkpolicies.yaml      deny-by-default + who may talk to whom
-    data/                     StatefulSets: mongodb, redis, chromadb, minio
-    services/                 Deployments: api, worker, llm-proxy, embedding-service, frontend
-  overlays/
-    local/                    minikube: image tags, hostnames, Ingress, secrets
-      secrets.env.example     template - the real secrets.env is gitignored
-      ghcr-dockerconfig.json.example   template - the real file is generated + gitignored
+  ucenik/                          the Helm chart (same in every environment)
+    Chart.yaml                     chart name + version
+    values.yaml                    defaults: image, config (ConfigMap), resources, storage
+    templates/
+      _helpers.tpl                 shared snippets: labels, image, secret env vars, checksums
+      config.yaml                  ConfigMap `ucenik-config` from .Values.config
+      secrets.yaml                 Secret `ucenik-secrets`, parsed from secrets.env
+      image-pull-secret.yaml       Secret `ghcr-secret`, the GHCR pull login
+      sets/                        StatefulSets: mongodb, redis, chromadb, minio
+      services/                    Deployments: api, worker, llm-proxy, embedding-service
+      network/                     Ingress + NetworkPolicies (deny-by-default + who may talk to whom)
+      NOTES.txt                    printed after every install/upgrade
+  environments/
+    development/
+      values.yaml                  what differs from the chart defaults
+      secrets.env.example          template - the real secrets.env is gitignored
+      ghcr-dockerconfig.json.example  template - the real file is gitignored
 ```
 
-An **overlay** is "base, plus these changes". `kubectl apply -k
-k8s/overlays/local` builds base, applies the local changes on top, and sends
-the result to the cluster. To see exactly what would be applied, without
-applying it:
+### How Helm works here, in three ideas
+
+1. **Templates + values = manifests.** A template is a normal Kubernetes YAML
+   file with `{{ ... }}` holes. Helm fills them from values and sends the
+   result to the cluster. For example `services/api.yaml` has
+
+   ```yaml
+   replicas: {{ .Values.api.replicas }}
+   ```
+
+   and `values.yaml` has `api: { replicas: 1 }`, so the cluster gets
+   `replicas: 1`.
+
+2. **Values are layered.** Later layers win, key by key:
+
+   ```
+   k8s/ucenik/values.yaml                   chart defaults      (Kustomize: base)
+   k8s/environments/development/values.yaml   -f                  (Kustomize: overlay)
+   secrets.env, ghcr-dockerconfig.json      --set-file          (Kustomize: secretGenerator)
+   --set-string image.tag=1.4.0             make k8s-deploy     (Kustomize: images.newTag)
+   ```
+
+   So to give development 2 API replicas, add `api: { replicas: 2 }` to
+   `environments/development/values.yaml`. The chart doesn't change.
+
+3. **A release is a numbered history.** `helm upgrade` creates revision N+1
+   of the release `ucenik` and remembers exactly what it sent (stored as a
+   Secret in the namespace). `helm history` lists the revisions, and
+   `helm rollback ucenik 3` sends revision 3's manifests again.
+
+To see exactly what would be sent, without touching the cluster:
 
 ```bash
-kubectl kustomize k8s/overlays/local | less
+make k8s-template | less        # careful: prints the Secrets too (base64)
 ```
 
 ## Running it locally
 
-Needs Docker and minikube. The cluster takes 8GB RAM / 6 CPUs - mostly for the
-embedding service (BGE-M3 alone is ~2.5GB).
+Needs Docker, minikube and [helm](https://helm.sh/docs/intro/install/) (v4).
+The cluster takes 8GB RAM / 6 CPUs, mostly for the embedding service (BGE-M3
+alone is ~2.5GB).
 
 Before the first apply, two gitignored files must be in
-`k8s/overlays/local/` - nothing in the repo creates them (see
+`k8s/environments/development/`. Nothing in the repo creates them (see
 [Configuration and secrets](#configuration-and-secrets)):
 
 - `secrets.env` - app credentials
@@ -48,27 +82,40 @@ Before the first apply, two gitignored files must be in
 
 ```bash
 make k8s-up        # 1. start a minikube cluster (profile "ucenik") with Calico + ingress-nginx
-make k8s-apply     # 2. apply the local overlay
+make k8s-apply     # 2. helm upgrade --install the chart into namespace ucenik-dev
 make k8s-status    # 3. watch pods until everything is Running and READY 1/1
 make k8s-forward   # 4. (leave running) expose the ingress on localhost:8080
 ```
 
 If a file is missing, step 2 fails before touching the cluster, with
-`... secrets.env: no such file or directory`.
+`open k8s/environments/development/secrets.env: no such file or directory`.
 
-Then open:
+The Ingress serves the API on host `ucenik.local` (`ingress.host` in
+`environments/development/values.yaml`):
 
-- frontend: <http://ucenik.localhost:8080>
-- API: <http://api.ucenik.localhost:8080/docs> (Swagger - local overlay sets `ENVIRONMENT=development`)
+```bash
+curl -i -H 'Host: ucenik.local' http://localhost:8080/
+# HTTP/1.1 404 Not Found ... {"detail":"Not Found"}
+```
 
-`*.localhost` always resolves to your own machine, so there's no `/etc/hosts`
-editing.
+That JSON 404 comes from FastAPI, so the request went all the way through
+ingress -> Service -> api pod. An HTML 404 would be nginx saying no Ingress
+rule matched the host.
+
+Swagger (`/docs`) is off: the chart's default `config.ENVIRONMENT` is
+`production`. To turn it on for development, add this to
+`environments/development/values.yaml` and `make k8s-apply`:
+
+```yaml
+config:
+  ENVIRONMENT: development
+```
 
 Seed the demo users (`teacher@ucenik.dev` / `student@ucenik.dev`, password
 `ucenik123`) the same way as in the root README, but inside the api pod:
 
 ```bash
-kubectl --context ucenik -n ucenik exec deploy/api -- uv run ucenik-seed
+kubectl --context ucenik -n ucenik-dev exec deploy/ucenik-api -- uv run ucenik-seed
 ```
 
 Stop with `make k8s-down` (keeps data) or `make k8s-delete` (deletes the
@@ -76,91 +123,110 @@ cluster and **all data in it**).
 
 ### Which version runs: releases
 
-The overlay's `images:` block says which tag of each image the Deployments
-use. Kubernetes never watches the registry: pods only change when that tag in
-the pod template changes. So a deploy is "write a new tag, apply":
+The image tag is the value `image.tag`. Kubernetes never watches the
+registry: pods only change when the tag in the pod template changes. So a
+deploy is "upgrade the release with a new tag":
 
 ```bash
-git tag 1.4.0 && git push --tags      # CI tags both images 1.4.0 (deploy.yml)
-make k8s-deploy VERSION=1.4.0         # writes newTag: "1.4.0" into the overlay,
-                                      # applies, waits for all 5 rollouts
+git tag 1.4.0 && git push --tags      # CI tags the images 1.4.0 (deploy.yml)
+make k8s-deploy VERSION=1.4.0         # helm upgrade --set-string image.tag=1.4.0 --wait
 ```
 
 What happens, step by step:
 
 1. `deploy.yml` runs on the tag (`X.Y.Z` = prod, `X.Y.Z-rc.N` = stage). For
    each image it finds the build CI already made on main for that commit and
-   adds the tag `1.4.0` to it - nothing is rebuilt. If the tagged commit
+   adds the tag `1.4.0` to it. Nothing is rebuilt. If the tagged commit
    didn't change the frontend, the frontend's newest build is used instead,
    as long as no frontend file changed since. If one did (build still running
    or failed), the job fails; re-run it once the build is green.
-2. `make k8s-deploy` changes `newTag: latest` -> `newTag: "1.4.0"` in
-   `overlays/local/kustomization.yaml`. That file now records what's
-   deployed.
-3. `kubectl apply` sees a different image in the 5 Deployments and does a
+2. `make k8s-deploy` runs `helm upgrade` with `image.tag=1.4.0`. Helm renders
+   the 4 Deployments with `image: ghcr.io/danilokujacic/ucenik:1.4.0`.
+3. Kubernetes sees a different image in their pod templates and does a
    rolling update: new pod up and ready, then the old one removed. The
    StatefulSets (data stores) don't change, so they keep running.
+4. `--wait` makes Helm block until every Deployment and StatefulSet is ready
+   again. If that takes over 15 minutes (e.g. `ImagePullBackOff` on a tag that
+   doesn't exist), the command fails and the revision is marked `failed`.
 
-Rollback is the same command with the older version:
-`make k8s-deploy VERSION=1.3.0`.
+Nothing in the repo is edited by a deploy. What's deployed lives in the
+release history:
+
+```bash
+make k8s-history
+# REVISION  STATUS      DESCRIPTION
+# 4         superseded  Upgrade complete      <- 1.3.0
+# 5         deployed    Upgrade complete      <- 1.4.0
+```
+
+Rollback: `make k8s-deploy VERSION=1.3.0`, or
+`helm --kube-context ucenik -n ucenik-dev rollback ucenik 4` (which also
+restores that revision's config and secrets).
+
+A plain `make k8s-apply` (e.g. after editing `secrets.env`) keeps the tag
+that's running: the Makefile reads it off the `ucenik-api` Deployment and
+passes it as `VERSION`. On an empty cluster it falls back to the chart
+default, `latest`.
 
 On the VPS, CI does this for you: the `deploy` job in `deploy.yml` SSHes in
 (secrets `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`, `SSH_PORT`, `DEPLOY_PATH`,
 optional `SSH_FINGERPRINT`) and runs, in `DEPLOY_PATH`:
 
 ```bash
-git restore k8s/overlays/local/kustomization.yaml   # undo the previous deploy's newTag edit
 git fetch --tags --force origin
-git checkout refs/tags/1.4.0                        # manifests from the same commit as the images
+git checkout refs/tags/1.4.0          # chart from the same commit as the images
 make k8s-deploy VERSION=1.4.0
 ```
 
-So the VPS checkout sits on a detached tag, not on `main` - `git pull` there
-won't work; `git checkout main` first if you need it. A hand edit to any
-other tracked file makes the checkout fail (and the deploy stop) rather than
-being thrown away. A rollback via CI is re-running the deploy job of the old
-tag's workflow run.
+So the VPS needs `helm` on the SSH user's `PATH`, and its checkout sits on a
+detached tag, not on `main`: `git pull` there won't work, so
+`git checkout main` first if you need it. A hand edit to any tracked file
+makes the checkout fail (and the deploy stop) rather than being thrown away.
 
-Until the first release exists, the overlay uses `latest`, which CI pushes on
-every push to main. `kubectl apply` can't see a change in `latest` (the text
-is the same), so after a new main build you'd need
-`kubectl --context ucenik -n ucenik rollout restart deploy/api ...` to pull
-it - that's the reason to use version tags.
+`latest` is pushed by CI on every push to main, but `helm upgrade` can't see a
+change in it (the text `latest` stays the same), so after a new main build
+you'd need `kubectl --context ucenik -n ucenik-dev rollout restart deploy`.
+That's the reason to use version tags.
 
 ### Testing code you haven't pushed
 
 `make k8s-build` builds both images straight into minikube as
-`ucenik-backend:local` / `ucenik-frontend:local`. The overlay points at GHCR,
-so to run them, temporarily set the two `images:` entries in
-`overlays/local/kustomization.yaml` to `newName: ucenik-backend` /
-`ucenik-frontend` and `newTag: local`, then `make k8s-apply`. After a
-rebuild, `rollout restart` the Deployments - `:local` doesn't change either.
+`ucenik-backend:local` / `ucenik-frontend:local`. Point the release at the
+backend one with values flags, no file edits:
 
-## How a request travels - worked example
+```bash
+make k8s-apply VERSION=local \
+  HELM_FLAGS="--set image.repository=ucenik-backend --set image.pullPolicy=Never"
+```
 
-Say the browser loads a subject's documents:
+(`Never` = use the image already on the node; don't try to pull it.) After a
+rebuild, `rollout restart` the Deployments, because `:local` doesn't change
+either. Go back with `make k8s-deploy VERSION=<a release>`: that leaves out
+the `--set` flags, so `image.repository` returns to the chart default.
 
-1. The browser calls `http://api.ucenik.localhost:8080/subjects/42/documents`.
-   (`NEXT_PUBLIC_API_URL` is baked into the frontend image when it's built -
-   see "Not done yet": the GHCR image currently gets it from the repo's
-   GitHub variables, not this local URL.)
-2. `*.localhost` -> 127.0.0.1:8080 -> `kubectl port-forward` -> the
+## How a request travels: worked example
+
+Say a client fetches a subject's documents:
+
+1. It calls `http://ucenik.local/subjects/42/documents` (locally:
+   `curl -H 'Host: ucenik.local' http://localhost:8080/subjects/42/documents`).
+2. `kubectl port-forward` (from `make k8s-forward`) passes it to the
    **ingress-nginx controller** pod (namespace `ingress-nginx`).
-3. The controller reads `overlays/local/ingress.yaml`: host
-   `api.ucenik.localhost` -> Service `api`, port 8000.
+3. The controller reads `templates/network/ingress.yaml`: host `ucenik.local`
+   -> Service `ucenik-api`, port 8000.
 4. The **NetworkPolicy** `allow-from-ingress-controller` lets that connection
    in. Everything else in the namespace is closed by `default-deny-ingress`.
-5. Service `api` forwards to the `api` pod. The pod reads documents from
+5. Service `ucenik-api` forwards to the api pod. The pod reads documents from
    `mongodb:27017`, which works because `data-stores-from-backend` allows
    api/worker -> data stores.
 
-If the frontend pod tried to connect to `mongodb:27017` directly, the
-connection would just hang and time out: no policy allows frontend -> mongodb.
-You can test that:
+If any other pod (say llm-proxy) tried to connect to `mongodb:27017`, the
+connection would just hang and time out: no policy allows it. You can test
+that:
 
 ```bash
-kubectl --context ucenik -n ucenik exec deploy/frontend -- \
-  node -e "require('net').connect(27017,'mongodb').on('connect',()=>console.log('OPEN')).setTimeout(3000,()=>{console.log('BLOCKED');process.exit()})"
+kubectl --context ucenik -n ucenik-dev exec deploy/llm-proxy-service -- \
+  uv run python -c "import socket; s=socket.socket(); s.settimeout(3); print('OPEN' if s.connect_ex(('mongodb',27017))==0 else 'BLOCKED')"
 ```
 
 ## Configuration and secrets
@@ -168,43 +234,48 @@ kubectl --context ucenik -n ucenik exec deploy/frontend -- \
 Two sources, both injected as environment variables (the same names as
 `.env.example`, so the Python settings classes need no changes):
 
-| What | Where | Example |
+| What | Where | Becomes |
 |---|---|---|
-| Non-secret settings | `configMapGenerator` in `base/kustomization.yaml`, overridden per overlay | `REDIS_URL=redis://redis:6379` |
-| Secrets | `overlays/local/secrets.env` -> `secretGenerator` | `JWT_SECRET`, `MONGO_PASSWORD`, `GROQ_API_KEY` |
-| Image pull login | `overlays/local/ghcr-dockerconfig.json` -> `secretGenerator` | see below |
+| Non-secret settings | `config:` in `ucenik/values.yaml`, overridable per environment | ConfigMap `ucenik-config` (`envFrom`) |
+| Secrets | `environments/<env>/secrets.env` -> `--set-file secretsEnv=...` | Secret `ucenik-secrets` |
+| Image pull login | `environments/<env>/ghcr-dockerconfig.json` -> `--set-file ghcrDockerConfig=...` | Secret `ghcr-secret` |
 
-Both files are gitignored and provisioned by hand on each machine (they live
-at that same path on the VPS). For a new machine, start from the committed
-templates:
+Both secret files are gitignored and provisioned by hand on each machine
+(they live at that same path on the VPS). For a new machine, start from the
+committed templates:
 
 ```bash
-cd k8s/overlays/local
+cd k8s/environments/development
 cp secrets.env.example secrets.env   # replace each change-me, e.g. with: openssl rand -hex 24
 chmod 600 secrets.env
 ```
 
+- `--set-file` hands Helm the file's whole content as one string value.
+  `templates/secrets.yaml` splits it into lines, skips blanks and `#`
+  comments, splits each line at its first `=`, and base64-encodes the values
+  into the Secret. So the file format is the same one Kustomize used.
 - Each pod gets **only the secret keys it uses** (e.g. only `llm-proxy` gets
   `GROQ_API_KEY`), listed one by one under `env:`.
 - `MONGODB_URL` is composed in the manifest:
   `mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@mongodb:27017/...`. Kubernetes
   fills in `$(...)` from variables defined earlier in the same list, so the
   password exists in one place only.
-- Generated names get a content hash (`ucenik-secrets-64dk8kc289`). Edit
-  `secrets.env`, run `make k8s-apply`, and the name changes, so every pod
-  using it restarts with the new values. A plain Secret edit would leave
-  running pods on the old values.
+- **Changing a value restarts the pods that use it.** Every pod template has
+  annotations `checksum/config` / `checksum/secrets`: a SHA-256 of the
+  rendered ConfigMap / Secret. Edit `secrets.env`, `make k8s-apply`, and the
+  hash changes. A changed pod template means a rollout, so the pods restart
+  with the new values. (Without it, running pods would keep the old values
+  until something else restarted them. Kustomize got the same effect by
+  putting a hash in the Secret's name.)
 
 To add an LLM key: put `GROQ_API_KEY=...` (or `HF_API_KEY`) in
-`overlays/local/secrets.env` and run `make k8s-apply`.
+`environments/development/secrets.env` and run `make k8s-apply`.
 
 ### The image pull secret (`ghcr-secret`)
 
 The cluster logs in to GHCR with a Secret of type
-`kubernetes.io/dockerconfigjson`. base adds `imagePullSecrets: [ghcr-secret]`
-to every Deployment; the overlay's `secretGenerator` builds the Secret from
-`ghcr-dockerconfig.json` and kustomize renames the Deployments' reference to
-the hashed name (`ghcr-secret-<hash>`).
+`kubernetes.io/dockerconfigjson`. Every Deployment lists
+`imagePullSecrets: [ghcr-secret]`.
 
 The file is Docker's login format,
 `{"auths":{"ghcr.io":{"username":…,"password":…,"auth":base64("user:token")}}}`.
@@ -216,8 +287,8 @@ read -rsp 'GHCR token: ' GHCR_KEY; echo
 kubectl create secret docker-registry x \
   --docker-server=ghcr.io --docker-username=danilokujacic --docker-password="$GHCR_KEY" \
   --dry-run=client -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d \
-  > k8s/overlays/local/ghcr-dockerconfig.json
-chmod 600 k8s/overlays/local/ghcr-dockerconfig.json
+  > k8s/environments/development/ghcr-dockerconfig.json
+chmod 600 k8s/environments/development/ghcr-dockerconfig.json
 unset GHCR_KEY
 ```
 
@@ -226,15 +297,66 @@ New token: rewrite the file, `make k8s-apply`.
 
 **Don't change `MONGO_PASSWORD` after the first start.** Mongo only reads it
 when its data volume is empty, so changing it later locks the app out. To
-start over, delete the volume: `kubectl --context ucenik -n ucenik delete
+start over, delete the volume: `kubectl --context ucenik -n ucenik-dev delete
 statefulset/mongodb pvc/data-mongodb-0`, then `make k8s-apply`.
 
 ## Data
 
 Each data store is a StatefulSet with a PersistentVolumeClaim
 (`data-mongodb-0`, `data-minio-0`, ...). Data survives pod restarts,
-`kubectl delete pod`, and `make k8s-down`. Only deleting the PVC or the
-cluster (`make k8s-delete`) loses it.
+`kubectl delete pod`, deleting the StatefulSet, `helm uninstall` and
+`make k8s-down`: the PVCs are created by the StatefulSets, not by Helm, so
+Helm never deletes them. Only deleting the PVC or the cluster
+(`make k8s-delete`) loses it.
+
+## Migrating from Kustomize (one time per cluster)
+
+Until December 2026 this folder was Kustomize (`k8s/base` + `k8s/overlays`),
+applied with `kubectl apply -k`. Helm refuses to touch objects it didn't
+create, so a namespace deployed that way needs this once: on your minikube
+and on the VPS.
+
+```bash
+# 0. (VPS) get onto the new code. The last Kustomize deploy edited a tracked
+#    file; restore it first, or the checkout refuses.
+git restore k8s/overlays/development/kustomization.yaml
+git checkout main && git pull
+
+# 1. Install helm v4 (https://helm.sh/docs/intro/install/), and move the two
+#    secret files to their new place.
+mkdir -p k8s/environments/development
+mv k8s/overlays/development/secrets.env \
+   k8s/overlays/development/ghcr-dockerconfig.json k8s/environments/development/
+
+# 2. Note the running tag: step 3 removes the Deployment it's read from.
+kubectl -n ucenik-dev get deploy ucenik-api -o jsonpath='{.spec.template.spec.containers[0].image}'; echo
+
+# 3. Delete what Kustomize created, EXCEPT the PVCs (pvc isn't in this list).
+#    The data stores stop here; their data stays in the PVCs.
+kubectl -n ucenik-dev delete deployment,statefulset,service,ingress,networkpolicy --all
+
+# 4. Install the chart. The new StatefulSets find their PVCs by name
+#    (data-mongodb-0, ...) and start on the existing data.
+make k8s-deploy VERSION=<tag from step 2>
+
+# 5. Remove Kustomize's hashed ConfigMap/Secrets, which nothing uses anymore.
+kubectl -n ucenik-dev get configmap,secret      # the ones ending in -<10 chars>:
+kubectl -n ucenik-dev delete configmap/ucenik-configmap-1-<hash> \
+  secret/ucenik-secrets-<hash> secret/ghcr-secret-<hash>
+
+# 6. Whatever is left in k8s/overlays/ is untracked leftovers (gitignored,
+#    so possibly real secrets from an older layout). Look before deleting.
+ls -la k8s/overlays/*/
+```
+
+Why delete and reinstall instead of letting Helm adopt the objects? Helm 4's
+`--take-ownership` can adopt them, but kubectl stays registered as co-owner of
+fields like `image`. The next normal deploy then fails with
+`conflict with "kubectl-client-side-apply"`, and the old
+`ghcr-secret-<hash>` reference stays in `imagePullSecrets` for good. Deleting
+costs a minute of downtime and leaves the cluster exactly as a fresh install
+would. Tested on a scratch minikube: a document written to Mongo before
+step 3 was still there after step 4.
 
 ## CI runs on a self-hosted runner
 
@@ -249,7 +371,11 @@ sit in "Queued". One-time setup on that machine:
 2. Install it as a service so it survives reboots:
    `sudo ./svc.sh install && sudo ./svc.sh start`.
 3. The runner's user needs Docker without sudo (`docker` group): image
-   builds, Trivy scans and the backend tests' testcontainers all use it.
+   builds and the backend tests' testcontainers use it.
+
+`k8s-validate.yml` runs `helm lint` and `helm template` for every folder in
+`environments/` (with the `*.example` secrets), and checks the output with
+kubeconform. A template error fails it without needing a cluster.
 
 Two things differ from GitHub-hosted runners:
 
@@ -263,21 +389,22 @@ Two things differ from GitHub-hosted runners:
 
 ## Not done yet
 
-- **Separate stage/prod overlays.** Both `X.Y.Z` and `X.Y.Z-rc.N` tags deploy
-  the `local` overlay to whatever `SSH_HOST` the GitHub environment points
-  at. Next: `overlays/prod` and `overlays/stage` (real hostname, TLS via
-  cert-manager, pull secret from Sealed Secrets / External Secrets instead of
-  a file), with the deploy job passing `OVERLAY=<env>`.
-- **Frontend API URL per environment.** `NEXT_PUBLIC_API_URL` is compiled into
-  the frontend bundle at build time, from the repo's GitHub variables. So the
-  GHCR frontend image calls that URL, not `api.ucenik.localhost:8080`, and one
-  image can't serve both stage and prod. Options: build one frontend image
-  per environment, or have the frontend read the API URL at runtime.
+- **Separate stage/prod environments.** Both `X.Y.Z` and `X.Y.Z-rc.N` tags
+  deploy the `development` environment to whatever `SSH_HOST` the GitHub
+  environment points at. Next: `environments/prod` and `environments/stage`
+  (their own `values.yaml` with the real hostname, TLS via cert-manager,
+  secrets from Sealed Secrets / External Secrets instead of a file), with the
+  deploy job passing `K8S_ENV=<env> K8S_NS=<namespace>`.
+- **Frontend.** There's no frontend Deployment in the chart yet. Also,
+  `NEXT_PUBLIC_API_URL` is compiled into the frontend bundle at build time,
+  from the repo's GitHub variables, so one image can't serve both stage and
+  prod. Options: build one frontend image per environment, or have the
+  frontend read the API URL at runtime.
 - **Backups.** `backup/*.sh` ran as compose services; they should become
   CronJobs.
 - **Logs/metrics.** Loki/Promtail/Grafana are still compose-only.
 - **Ingress controller choice for prod.** Locally this uses minikube's
   ingress-nginx addon. The ingress-nginx project has been retired upstream, so
   a production cluster should use a maintained controller (e.g. Traefik or
-  a Gateway API implementation). Only `overlays/*/ingress.yaml` and
-  `networkpolicy-ingress.yaml` depend on that choice.
+  a Gateway API implementation). Only `ingress.className` and
+  `templates/network/allow-from-ingress-controller.yaml` depend on that choice.

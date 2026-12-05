@@ -1,0 +1,13 @@
+# Non-secret settings: every key of .Values.config becomes an env var in
+# the pods that use `envFrom: configMapRef: ucenik-config`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ucenik-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ucenik.labels" . | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.config }}
+  {{ $key }}: {{ $value | toString | quote }}
+  {{- end }}

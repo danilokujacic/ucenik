@@ -2,12 +2,14 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: ucenik-ingress-1
+  namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: ucenik-ingress-1
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
-  ingressClassName: nginx
+  ingressClassName: {{ .Values.ingress.className }}
   rules:
-  - host: ucenik.local
+  - host: {{ required "ingress.host is empty: set it in k8s/environments/<env>/values.yaml" .Values.ingress.host | quote }}
     http:
       paths:
       - pathType: Prefix
@@ -15,5 +17,5 @@ spec:
         backend:
           service:
             name: ucenik-api
-            port: 
+            port:
               number: 8000

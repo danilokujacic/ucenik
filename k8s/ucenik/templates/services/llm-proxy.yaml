@@ -2,6 +2,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: llm-proxy-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: llm-proxy
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   selector:
     app.kubernetes.io/name: llm-proxy
@@ -14,6 +18,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: llm-proxy-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: llm-proxy
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   selector:
     matchLabels:
@@ -22,22 +30,25 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: llm-proxy
+      annotations:
+        {{- include "ucenik.configChecksum" . | nindent 8 }}
+        {{- include "ucenik.secretsChecksum" . | nindent 8 }}
     spec:
+      imagePullSecrets:
+      - name: ghcr-secret
       containers:
       - name: llm-proxy-service
-        image: ucenik-backend
+        {{- include "ucenik.image" . | nindent 8 }}
         command: ["uv", "run", "fastapi", "run", "src/ucenik/llm_proxy/main.py", "--host", "0.0.0.0", "--port", "4000"]
         ports:
         - name: http
           containerPort: 4000
         envFrom:
-        - configMapRef: { name: ucenik-configmap-1 }
+        - configMapRef: { name: ucenik-config }
         # The only pod that gets the upstream LLM keys.
         env:
-        - name: LLM_PROXY_API_KEY
-          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: LLM_PROXY_API_KEY } }
-        - name: GROQ_API_KEY
-          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: GROQ_API_KEY } }
+        {{- include "ucenik.secretEnv" (list "LLM_PROXY_API_KEY" "LLM_PROXY_API_KEY") | nindent 8 }}
+        {{- include "ucenik.secretEnv" (list "GROQ_API_KEY" "GROQ_API_KEY") | nindent 8 }}
         - name: HF_API_KEY             # optional: Groq-only if it's not in secrets.env
           valueFrom: { secretKeyRef: { name: ucenik-secrets, key: HF_API_KEY, optional: true } }
         readinessProbe:
@@ -48,5 +59,4 @@ spec:
           initialDelaySeconds: 15
           periodSeconds: 20
         resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: "1", memory: 1Gi }
+          {{- toYaml .Values.llmProxy.resources | nindent 10 }}

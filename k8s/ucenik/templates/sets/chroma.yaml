@@ -1,11 +1,12 @@
-# Headless (clusterIP: None): no virtual IP and no kube-proxy load balancing.
-# DNS answers `chromadb` (and `chromadb-0.chromadb`) with the pod's own IP, so clients
-# connect straight to the pod. A StatefulSet's serviceName must name one of
-# these for its pods to get stable DNS names.
+# Headless (clusterIP: None): DNS `chromadb` -> the pod's own IP (see mongo.yaml).
 apiVersion: v1
 kind: Service
 metadata:
   name: chromadb
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chromadb
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   clusterIP: None
   selector:
@@ -18,23 +19,27 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: chromadb                      # was: mystatefulset → Pod: chromadb-0
+  name: chromadb                      # Pod: chromadb-0
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chromadb
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: chromadb
-  serviceName: chromadb               # was: ucenik-chroma-1, must match the Service below
+  serviceName: chromadb               # must match the Service above
   replicas: 1                         # ChromaDB runs as a single node; more copies = separate databases
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: chromadb                 # was: myapp, MUST equal selector.matchLabels
+        app.kubernetes.io/name: chromadb                 # MUST equal selector.matchLabels
     spec:
       containers:
       - name: chromadb
-        image: chromadb/chroma:1.5.9  # was: nginx-slim
+        image: {{ .Values.chromadb.image | quote }}
         ports:
-        - containerPort: 8000         # Chroma's HTTP API (was 80)
+        - containerPort: 8000         # Chroma's HTTP API
           name: http
         readinessProbe:
           httpGet:
@@ -48,8 +53,7 @@ spec:
           initialDelaySeconds: 20
           periodSeconds: 20
         resources:
-          requests: { cpu: 100m, memory: 256Mi }
-          limits:   { cpu: "1",  memory: 1Gi }
+          {{- toYaml .Values.chromadb.resources | nindent 10 }}
         volumeMounts:
         - name: data
           mountPath: /data            # where the Chroma server stores its data
@@ -60,4 +64,4 @@ spec:
       accessModes: [ "ReadWriteOnce" ]
       resources:
         requests:
-          storage: 5Gi
+          storage: {{ .Values.chromadb.storage }}

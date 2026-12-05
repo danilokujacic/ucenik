@@ -3,6 +3,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: internal-services-from-backend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchExpressions:

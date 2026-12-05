@@ -58,8 +58,8 @@ EXPOSE 8000
 # _client_ip(), keyed off request.client.host, would rate-limit "the ingress"
 # instead of real clients - see docs/security-hardening.md). "*" is safe
 # because the only thing allowed to connect to this port is the ingress
-# controller: k8s/base/networkpolicies.yaml denies all incoming traffic by
-# default and the overlay's networkpolicy-ingress.yaml opens it only from
-# the controller's namespace. Pod IPs change on every restart, so a literal
+# controller: k8s/ucenik/templates/network/default-deny-ingress.yaml denies
+# all incoming traffic by default and allow-from-ingress-controller.yaml next
+# to it opens this port only to the controller pod. Pod IPs change on every restart, so a literal
 # IP here wouldn't work anyway.
 CMD ["uv", "run", "fastapi", "run", "src/ucenik/main.py", "--host", "0.0.0.0", "--port", "8000", "--forwarded-allow-ips=*"]

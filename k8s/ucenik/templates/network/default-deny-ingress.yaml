@@ -1,0 +1,12 @@
+# Closes every pod in the namespace to incoming traffic. The other policies
+# in this folder each reopen one specific path.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ucenik.labels" . | nindent 4 }}
+spec:
+  podSelector: {} # every pod in the namespace
+  policyTypes: [Ingress]

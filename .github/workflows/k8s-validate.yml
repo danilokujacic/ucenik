@@ -1,8 +1,8 @@
 name: Kubernetes manifests
 
-# Renders every overlay and checks the result against the Kubernetes API
-# schemas, so a typo'd field or wrong indentation fails here instead of at
-# `kubectl apply` time. Doesn't need a cluster.
+# Lints the Helm chart, renders it once per environment and checks the result
+# against the Kubernetes API schemas, so a typo'd field, wrong indentation or
+# a template error fails here instead of at deploy time. Doesn't need a cluster.
 on:
   push:
     branches: [main]
@@ -19,6 +19,7 @@ permissions:
   contents: read
 
 env:
+  HELM_VERSION: v4.3.2
   KUBECONFORM_VERSION: v0.8.0
 
 jobs:
@@ -31,10 +32,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Self-hosted runners don't come with kubectl and don't run as root, so
-      # install both tools per job into the runner's temp dir, not /usr/local/bin.
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+      # Self-hosted runners don't come with these tools and don't run as root,
+      # so install them per job into the runner's temp dir, not /usr/local/bin.
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
 
       - name: Install kubeconform
         run: |
@@ -43,20 +46,22 @@ jobs:
             | tar xz -C "$RUNNER_TEMP/bin" kubeconform
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # The overlays' secretGenerators read gitignored files (secrets.env,
-      # ghcr-dockerconfig.json). Each has a committed *.example next to it
-      # whose placeholder values are enough to render.
-      - name: Provide placeholder secrets
+      # The real secret files (secrets.env, ghcr-dockerconfig.json) are
+      # gitignored. The committed *.example next to each has placeholder values,
+      # which are enough to render - the same flags `make k8s-apply` passes.
+      - name: Lint, render and validate each environment
+        # Explicit `shell: bash` adds -o pipefail (the default shell doesn't),
+        # so a template error in `helm template | kubeconform` fails the step.
+        shell: bash
         run: |
-          for f in k8s/overlays/*/*.example; do
-            cp "$f" "${f%.example}"
-          done
-
-      - name: Render and validate overlays
-        # kubectl has kustomize built in.
-        run: |
-          for dir in k8s/overlays/*/; do
-            echo "::group::${dir}"
-            kubectl kustomize "$dir" | kubeconform -strict -summary
+          for dir in k8s/environments/*/; do
+            env_name=$(basename "$dir")
+            echo "::group::${env_name}"
+            args=(-f "${dir}values.yaml"
+                  --set-file "secretsEnv=${dir}secrets.env.example"
+                  --set-file "ghcrDockerConfig=${dir}ghcr-dockerconfig.json.example")
+            helm lint --strict k8s/ucenik "${args[@]}"
+            helm template ucenik k8s/ucenik "${args[@]}" \
+              | kubeconform -strict -summary
             echo "::endgroup::"
           done

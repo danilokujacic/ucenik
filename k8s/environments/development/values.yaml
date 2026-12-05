@@ -1,0 +1,12 @@
+# Development environment: minikube locally, and the VPS. Only what differs
+# from the chart's defaults (k8s/ucenik/values.yaml) goes here.
+#
+# The namespace is not set here: Helm takes it from `-n` (K8S_NS in the
+# Makefile). The image tag isn't either: it's given per deploy with
+# `make k8s-deploy VERSION=...`.
+#
+# Secrets live next to this file, in the gitignored secrets.env and
+# ghcr-dockerconfig.json (templates: *.example), passed with --set-file.
+
+ingress:
+  host: ucenik.local

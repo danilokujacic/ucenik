@@ -19,6 +19,8 @@ docs/
 rag_traces/
 .early.coverage
 
-# Local Kubernetes secrets (k8s/overlays/local/secrets.env.example is the template)
-k8s/overlays/*/secrets.env
-k8s/overlays/*/ghcr-dockerconfig.json
+# Kubernetes secrets, hand-provisioned per machine (templates: *.example next to them)
+k8s/environments/*/secrets.env
+k8s/environments/*/ghcr-dockerconfig.json
+# Leftovers from the Kustomize layout, which may still hold real secrets
+k8s/overlays/

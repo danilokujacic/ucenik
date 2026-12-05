@@ -1,11 +1,13 @@
 # S3-compatible storage for uploaded documents (S3_ENDPOINT_URL=http://minio:9000).
 # The app creates its bucket on startup (core/storage.py), so nothing to seed.
-# pgsty/minio because minio/minio is no longer published. Pinned to a release
-# tag so a restart can't silently upgrade it.
 apiVersion: v1
 kind: Service
 metadata:
   name: minio
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: minio
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   clusterIP: None                       # headless: DNS `minio` -> the pod's IP
   selector:
@@ -22,6 +24,10 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: minio                           # Pod: minio-0
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: minio
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   serviceName: minio
   replicas: 1                           # one node; more would need distributed mode
@@ -32,10 +38,12 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: minio
+      annotations:
+        {{- include "ucenik.secretsChecksum" . | nindent 8 }}
     spec:
       containers:
       - name: minio
-        image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+        image: {{ .Values.minio.image | quote }}
         args: ["server", "/data", "--console-address", ":9001"]
         ports:
         - name: s3
@@ -45,10 +53,8 @@ spec:
         env:
         # The app's S3 keys ARE MinIO's root credentials: one pair in
         # secrets.env feeds both sides.
-        - name: MINIO_ROOT_USER
-          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: S3_ACCESS_KEY } }
-        - name: MINIO_ROOT_PASSWORD
-          valueFrom: { secretKeyRef: { name: ucenik-secrets, key: S3_SECRET_KEY } }
+        {{- include "ucenik.secretEnv" (list "MINIO_ROOT_USER" "S3_ACCESS_KEY") | nindent 8 }}
+        {{- include "ucenik.secretEnv" (list "MINIO_ROOT_PASSWORD" "S3_SECRET_KEY") | nindent 8 }}
         readinessProbe:
           httpGet: { path: /minio/health/ready, port: s3 }
           periodSeconds: 10
@@ -57,8 +63,7 @@ spec:
           initialDelaySeconds: 15
           periodSeconds: 20
         resources:
-          requests: { cpu: 100m, memory: 256Mi }
-          limits:   { cpu: 500m, memory: 512Mi }
+          {{- toYaml .Values.minio.resources | nindent 10 }}
         volumeMounts:
         - name: data
           mountPath: /data
@@ -69,4 +74,4 @@ spec:
       accessModes: [ "ReadWriteOnce" ]
       resources:
         requests:
-          storage: 5Gi
+          storage: {{ .Values.minio.storage }}

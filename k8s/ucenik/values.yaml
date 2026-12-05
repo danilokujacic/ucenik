@@ -1,0 +1,142 @@
+# Defaults for every environment (what k8s/base was under Kustomize).
+# k8s/environments/<env>/values.yaml overrides them (what an overlay was).
+# Helm merges maps key by key, so an environment file only lists what differs.
+#
+# See what a set of values renders to, without a cluster: make k8s-template
+
+# Backend image: api, worker, llm-proxy and embedding-service all run it.
+image:
+  repository: ghcr.io/danilokujacic/ucenik
+  # The deploy: `make k8s-deploy VERSION=1.4.0` passes
+  # --set-string image.tag=1.4.0. Quoted so YAML can't read 1.10 as 1.1.
+  tag: "latest"
+  # Empty = Kubernetes' default (Always for :latest, else IfNotPresent).
+  # Never = only use an image already on the node (make k8s-build).
+  pullPolicy: ""
+
+# --- Secrets: never written here --------------------------------------------
+# Both are file contents, passed by the Makefile with --set-file from the
+# hand-provisioned, gitignored files in k8s/environments/<env>/.
+
+# secrets.env (KEY=value lines) -> Secret `ucenik-secrets`
+secretsEnv: ""
+# ghcr-dockerconfig.json -> Secret `ghcr-secret`, the GHCR pull login
+ghcrDockerConfig: ""
+
+# --- Non-secret settings -> ConfigMap `ucenik-config` -------------------------
+# Every key becomes an env var in api, worker, llm-proxy and embedding
+# (envFrom). Values are strings: keep numbers quoted, otherwise YAML turns
+# 600000 into a number and big ones can come out as 6e+06.
+config:
+  # production = Swagger/ReDoc off. Fails closed; an environment can override it.
+  ENVIRONMENT: "production"
+
+  # MONGODB_URL is not here: the pods build it from the Secret (_helpers.tpl).
+  MONGODB_DB_NAME: "ucenik"
+
+  # Service `redis` (sets/redis.yaml)
+  REDIS_URL: "redis://redis:6379"
+
+  # CORS origin(s) of the frontend, comma-separated.
+  FRONTEND_URL: "http://localhost:3000"
+
+  JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "10"
+  JWT_REFRESH_TOKEN_EXPIRE_DAYS: "7"
+
+  # LLM tokens per user per UTC day (core/quota.py). Required, no default.
+  MAX_QUOTA: "600000"
+
+  # Service `llm-proxy-service` (services/llm-proxy.yaml)
+  LLM_PROXY_URL: "http://llm-proxy-service:4000"
+  LLM_PROXY_MODEL: "gpt-4o-mini"
+  LLM_PROXY_TIMEOUT_SECONDS: "30"
+
+  # Read only by llm-proxy. The keys themselves are in secrets.env.
+  GROQ_MODEL: "llama-3.3-70b-versatile"
+  GROQ_BASE_URL: "https://api.groq.com/openai/v1"
+  HF_MODEL: "meta-llama/Llama-3.1-8B-Instruct"
+  HF_BASE_URL: "https://router.huggingface.co/v1"
+
+  # Service `minio` (sets/minio.yaml), S3 API port
+  S3_ENDPOINT_URL: "http://minio:9000"
+  S3_BUCKET: "documents"
+  S3_REGION: "us-east-1"
+
+  # Service `chromadb` (sets/chroma.yaml)
+  CHROMA_HOST: "chromadb"
+  CHROMA_PORT: "8000"
+
+  EMBEDDING_MODEL: "BAAI/bge-m3"
+  EMBEDDING_MAX_TOKENS: "8192"
+  CHUNK_SIZE: "400"
+  CHUNK_OVERLAP: "50"
+
+  # Service `embedding-service` (services/embedding.yaml)
+  EMBEDDING_SERVICE_URL: "http://embedding-service:4001"
+  EMBEDDING_SERVICE_TIMEOUT_SECONDS: "60"
+
+# --- Ingress ------------------------------------------------------------------
+ingress:
+  className: nginx
+  # Hostname the API is served on. No default: every environment sets its own.
+  host: ""
+
+# --- App Deployments -----------------------------------------------------------
+api:
+  replicas: 1
+  resources:
+    requests: { cpu: 200m, memory: 128Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+worker:
+  # Celery warm shutdown on a rollout: finish the current job first. 30s (the
+  # Kubernetes default) is too short for a document ingest.
+  terminationGracePeriodSeconds: 120
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+embedding:
+  # The model alone is bigger than 1Gi: less and the pod is OOMKilled while loading.
+  resources:
+    requests: { cpu: 200m, memory: 2560Mi }
+    limits: { cpu: "2", memory: 3Gi }
+
+llmProxy:
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+# --- Data stores (StatefulSets) -----------------------------------------------
+# `storage` only applies when the StatefulSet is first created: a StatefulSet's
+# volumeClaimTemplates can't be changed afterwards (resize the PVC instead).
+mongodb:
+  image: mongo:8
+  storage: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+redis:
+  image: redis:8
+  maxmemory: 100mb
+  storage: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 128Mi }
+
+chromadb:
+  image: chromadb/chroma:1.5.9
+  storage: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+minio:
+  # pgsty/minio because minio/minio is no longer published. Pinned to a
+  # release tag so a restart can't silently upgrade it.
+  image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+  storage: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: 500m, memory: 512Mi }

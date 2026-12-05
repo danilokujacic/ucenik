@@ -4,6 +4,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-from-ingress-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ucenik.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
@@ -14,7 +17,7 @@ spec:
         # ONE list item holding both selectors = AND: "pods labelled
         # ingress-nginx, in the ingress-nginx namespace". As two separate
         # items (each with its own "-") it would be OR: any pod in that
-        # namespace, plus any ingress-nginx-labelled pod in ucenik-dev.
+        # namespace, plus any ingress-nginx-labelled pod in this namespace.
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ingress-nginx   # set automatically on every namespace

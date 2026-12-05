@@ -1,0 +1,9 @@
+apiVersion: v2
+name: ucenik
+description: The whole ucenik stack - API, Celery worker, LLM proxy, embedding service and the Mongo/Redis/Chroma/MinIO StatefulSets.
+type: application
+# Version of the chart (the templates). Bump it when templates change.
+version: 0.1.0
+# Not used for the image tag: that's `image.tag` in values, set per deploy
+# with `make k8s-deploy VERSION=...`.
+appVersion: "latest"

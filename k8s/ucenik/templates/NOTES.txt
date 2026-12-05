@@ -1,0 +1,6 @@
+ucenik {{ .Values.image.tag }} -> namespace {{ .Release.Namespace }} (revision {{ .Release.Revision }})
+
+  Pods:      kubectl -n {{ .Release.Namespace }} get pods
+  API:       http://{{ .Values.ingress.host }}/  (through the {{ .Values.ingress.className }} ingress)
+  History:   helm -n {{ .Release.Namespace }} history {{ .Release.Name }}
+  Rollback:  helm -n {{ .Release.Namespace }} rollback {{ .Release.Name }} <revision>

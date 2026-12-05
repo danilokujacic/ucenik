@@ -54,7 +54,7 @@ async def _check_and_increment(key: str, max_requests: int, window_seconds: int)
 
 def _client_ip(request: Request) -> str:
     """request.client.host is the app's own view of who it's talking to -
-    in Kubernetes that's the ingress controller (k8s/overlays/*/ingress.yaml), not
+    in Kubernetes that's the ingress controller (k8s/ucenik/templates/network/ingress.yaml), not
     the real client, UNLESS uvicorn's ProxyHeadersMiddleware has rewritten
     it from X-Forwarded-For first. That rewrite is enabled by the
     Dockerfile's --forwarded-allow-ips=* flag (see its comment for the full

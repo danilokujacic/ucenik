@@ -114,8 +114,9 @@ jobs:
           docker buildx imagetools inspect "$DST"
 
   # SSH into the VPS, check out the release tag there, and run
-  # `make k8s-deploy`, which writes the tag into the overlay and applies it.
-  # The changed image in the pod template is what rolls the pods.
+  # `make k8s-deploy`, which does `helm upgrade` with image.tag=<the tag>.
+  # The changed image in the pod template is what rolls the pods. The VPS
+  # needs `helm` on PATH and the secret files in k8s/environments/development/.
   #
   # Secrets (repo-level, or per GitHub environment to send stage and prod to
   # different machines): SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT,
@@ -153,10 +154,14 @@ jobs:
             set -euo pipefail
             cd "$DEPLOY_PATH"
 
-            # The last k8s-deploy left its tag in the overlay (newTag: "x.y.z").
-            # Undo just that edit so the checkout below isn't blocked by it.
-            # Any OTHER local change stops the deploy here instead of being lost.
-            git restore k8s/overlays/development/kustomization.yaml
+            # Kustomize-era deploys edited this file in place (newTag: "x.y.z").
+            # Undo that edit so the checkout below isn't blocked by it; once the
+            # VPS is on Helm the file no longer exists. Helm deploys edit no
+            # tracked file, so any OTHER local change stops the deploy here
+            # instead of being lost.
+            if [ -f k8s/overlays/development/kustomization.yaml ]; then
+              git restore k8s/overlays/development/kustomization.yaml
+            fi
 
             # Check out exactly the tagged commit, so the manifests match the
             # images being deployed (main may already be ahead of the tag).
