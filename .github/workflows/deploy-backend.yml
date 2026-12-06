@@ -97,8 +97,6 @@ jobs:
         run: |
           docker image rm ${{ steps.image.outputs.name }}:${{ github.sha }} ${{ steps.image.outputs.name }}:latest || true
 
-  # No deploy job yet: the docker-compose-over-SSH deploy was removed in the
-  # move to Kubernetes, and the only cluster so far is local (k8s/README.md).
-  # When a real cluster exists, add a job here that runs
-  #   make k8s-deploy VERSION=<tag>   (helm upgrade, k8s/README.md)
-  # with this run's image tag (github.sha), using a KUBECONFIG secret.
+  # No deploy job: main builds are never deployed. A release (git tag ->
+  # deploy.yml) tags this image, and Argo CD installs it once the version is
+  # set in the ucenik-k8s repo (k8s/README.md, "Which version runs").
