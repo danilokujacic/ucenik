@@ -9,7 +9,7 @@ Two environments, both deployed with the same chart:
 
 | Environment | Where | Namespace | Host | Runs |
 |---|---|---|---|---|
-| **development** | the VPS's k3s cluster | `ucenik-dev` | `ucenik.local` | `X.Y.Z-rc.N` releases |
+| **development** | the VPS's k3s cluster | `ucenik-dev` | `ucenik.179.67.195.18.nip.io` | `X.Y.Z-rc.N` releases |
 | **production** | the same VPS's cluster (not set up yet) | `ucenik-prod` | `ucenik.example.com` (TODO) | `X.Y.Z` releases |
 
 This repo builds and **publishes** releases (images + chart). **Argo CD** on
@@ -100,20 +100,21 @@ described once, in the ucenik-k8s README. After that:
 make k8s-status    # pods, services, PVCs, Ingress of ucenik-dev
 ```
 
-The Ingress serves everything on host `ucenik.local` (`ingress.host` in
+The Ingress serves everything on host `ucenik.179.67.195.18.nip.io` (`ingress.host` in
 `environments/development/values.yaml`), split by path:
 
 ```
-http://ucenik.local/api/...   -> api        (longest prefix wins)
-http://ucenik.local/...       -> frontend
+http://ucenik.179.67.195.18.nip.io/api/...   -> api        (longest prefix wins)
+http://ucenik.179.67.195.18.nip.io/...       -> frontend
 ```
 
-`ucenik.local` isn't in public DNS: add `<VPS IP> ucenik.local` to
-`/etc/hosts` on the machine with the browser and open <http://ucenik.local>.
-Or test the API with curl, from anywhere that reaches the VPS's port 80:
+`ucenik.179.67.195.18.nip.io` resolves to the VPS through nip.io, public DNS that answers
+with the IP written inside the name (`nslookup ucenik.179.67.195.18.nip.io`), so
+<http://ucenik.179.67.195.18.nip.io> works from any browser. It's a stand-in until dev gets a
+real domain. Or test the API with curl:
 
 ```bash
-curl -i -H 'Host: ucenik.local' http://<VPS IP>/api/
+curl -i http://ucenik.179.67.195.18.nip.io/api/
 # HTTP/1.1 404 Not Found ... {"detail":"Not Found"}
 ```
 
@@ -130,7 +131,7 @@ then sends `Host: <IP>`, and no rule is for that name.
 
 If port 80 isn't reachable from your machine, `make k8s-forward` (leave it
 running) puts Traefik on localhost:8080 instead: use
-`http://localhost:8080` with the same `-H 'Host: ucenik.local'`.
+`http://localhost:8080` with `-H 'Host: ucenik.179.67.195.18.nip.io'`.
 
 ### Why `/api` on the same host
 
@@ -147,7 +148,7 @@ serves the API at `/api` on its own host. In production:
    `api.pathPrefix`), so `/api/auth/login` routes as `/auth/login`. Without
    the prefix, `/auth/login` still works, which is what local dev uses.
 
-The same image on `ucenik.local` calls `http://ucenik.local/api/...`, the dev
+The same image on `ucenik.179.67.195.18.nip.io` calls `http://ucenik.179.67.195.18.nip.io/api/...`, the dev
 API. The planner WebSocket works the same way: `/api` is resolved against the
 page, giving `wss://ucenik.example.com/api/ws/plans/<id>`
 (`frontend/src/lib/api/client.ts`).
@@ -243,11 +244,11 @@ release candidate (`X.Y.Z-rc.N`) and point `ucenik-dev` at it.
 
 Say the browser fetches a subject's documents:
 
-1. It calls `http://ucenik.local/api/subjects/42/documents` (with curl:
-   `curl -H 'Host: ucenik.local' http://<VPS IP>/api/subjects/42/documents`).
+1. It calls `http://ucenik.179.67.195.18.nip.io/api/subjects/42/documents` (with curl:
+   `curl http://ucenik.179.67.195.18.nip.io/api/subjects/42/documents`).
 2. Port 80 on the node is ServiceLB's: it passes the request to Service
    `traefik` and on to the **Traefik** pod (namespace `kube-system`, port 8000).
-3. The controller reads `templates/network/ingress.yaml`: host `ucenik.local`,
+3. The controller reads `templates/network/ingress.yaml`: host `ucenik.179.67.195.18.nip.io`,
    path prefix `/api` -> Service `ucenik-api`, port 8000.
 4. The **NetworkPolicy** `allow-from-ingress-controller` lets that connection
    in (it admits the controller to the api and frontend pods only).

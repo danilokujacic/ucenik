@@ -10,10 +10,13 @@
 # ghcr-dockerconfig.json (templates: *.example); on the cluster they're
 # Secrets made from them by hand (ucenik-k8s README).
 
-# http://ucenik.local/ -> frontend, http://ucenik.local/api/ -> api.
-# No TLS: ucenik.local isn't a public name, so Let's Encrypt can't check it.
+# http://ucenik.179.67.195.18.nip.io/ -> frontend, http://ucenik.179.67.195.18.nip.io/api/ -> api.
+# nip.io is public DNS that answers with the IP inside the name, so this
+# resolves to the VPS from any machine, no DNS setup. Temporary, until dev
+# gets a real domain: then change the host here and FRONTEND_URL below.
+# No TLS yet: plain http.
 ingress:
-  host: ucenik.local
+  host: ucenik.179.67.195.18.nip.io
 
 config:
-  FRONTEND_URL: "http://ucenik.local"
+  FRONTEND_URL: "http://ucenik.179.67.195.18.nip.io"

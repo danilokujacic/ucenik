@@ -50,6 +50,6 @@ k8s-status:
 
 # The ingress controller (k3s's Traefik) on localhost:8080, for a machine that
 # can't reach the VPS's port 80 directly:
-#   curl -i -H 'Host: ucenik.local' http://localhost:8080/api/
+#   curl -i -H 'Host: ucenik.179.67.195.18.nip.io' http://localhost:8080/api/
 k8s-forward:
 	$(KUBECTL) -n kube-system port-forward svc/traefik 8080:80
