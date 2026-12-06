@@ -1,6 +1,6 @@
-ucenik {{ include "ucenik.imageTag" . }} (chart {{ .Chart.Version }}) -> namespace {{ .Release.Namespace }} (revision {{ .Release.Revision }})
+ucenik {{ include "ucenik.imageTag" . }} (chart {{ .Chart.Version }}) -> namespace {{ .Release.Namespace }}
 
   Pods:      kubectl -n {{ .Release.Namespace }} get pods
   API:       http://{{ .Values.ingress.host }}/  (through the {{ .Values.ingress.className }} ingress)
-  History:   helm -n {{ .Release.Namespace }} history {{ .Release.Name }}
-  Rollback:  helm -n {{ .Release.Namespace }} rollback {{ .Release.Name }} <revision>
+  On the VPS Argo CD installs this chart: versions, history and rollback are
+  in the ucenik-k8s repo, not in `helm history`.

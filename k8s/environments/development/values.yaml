@@ -1,15 +1,17 @@
-# Development environment: minikube locally, and the VPS. Only what differs
+# Development environment, on the VPS's k3s cluster. Only what differs
 # from the chart's defaults (k8s/ucenik/values.yaml) goes here.
 #
-# The namespace is not set here: Helm takes it from `-n` (K8S_NS in the
-# Makefile). The image tag isn't either: it's given per deploy with
-# `make k8s-deploy VERSION=...`.
+# Installed by Argo CD (ucenik-k8s repo, apps/ucenik-dev.yaml), which reads
+# this file at the release's git tag: a change here goes live with the next
+# release. The namespace (ucenik-dev) is set by the Argo Application, the
+# image tag by the chart's version.
 #
 # Secrets live next to this file, in the gitignored secrets.env and
-# ghcr-dockerconfig.json (templates: *.example), passed with --set-file.
+# ghcr-dockerconfig.json (templates: *.example); on the cluster they're
+# Secrets made from them by hand (ucenik-k8s README).
 
 # http://ucenik.local/ -> frontend, http://ucenik.local/api/ -> api.
-# No TLS: locally there's no public DNS for Let's Encrypt to check.
+# No TLS: ucenik.local isn't a public name, so Let's Encrypt can't check it.
 ingress:
   host: ucenik.local
 

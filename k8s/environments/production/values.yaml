@@ -1,11 +1,13 @@
 # Production. Only what differs from the chart's defaults
 # (k8s/ucenik/values.yaml) goes here.
 #
-# Runs in namespace ucenik-prod (K8S_NS_production in the Makefile), on the
-# same cluster as development. Deploy: make k8s-deploy K8S_ENV=production VERSION=1.4.0
+# Runs in namespace ucenik-prod, on the same cluster as development, once an
+# Argo Application for it exists (ucenik-k8s README, "Adding production").
+# Argo reads this file at the release's git tag.
 #
 # Secrets live next to this file, in the gitignored secrets.env and
-# ghcr-dockerconfig.json (templates: *.example), passed with --set-file.
+# ghcr-dockerconfig.json (templates: *.example); on the cluster they're
+# Secrets made from them by hand (ucenik-k8s README).
 # Use different values than development: separate databases, separate keys.
 
 ingress:

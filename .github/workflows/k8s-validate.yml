@@ -48,7 +48,9 @@ jobs:
 
       # The real secret files (secrets.env, ghcr-dockerconfig.json) are
       # gitignored. The committed *.example next to each has placeholder values,
-      # which are enough to render - the same flags `make k8s-apply` passes.
+      # which are enough to render with createSecrets on (the chart default).
+      # Each environment is also rendered the way Argo CD does it on the VPS:
+      # createSecrets=false, no secret files at all.
       - name: Lint, render and validate each environment
         # Explicit `shell: bash` adds -o pipefail (the default shell doesn't),
         # so a template error in `helm template | kubeconform` fails the step.
@@ -62,6 +64,8 @@ jobs:
                   --set-file "ghcrDockerConfig=${dir}ghcr-dockerconfig.json.example")
             helm lint --strict k8s/ucenik "${args[@]}"
             helm template ucenik k8s/ucenik "${args[@]}" \
+              | kubeconform -strict -summary
+            helm template ucenik k8s/ucenik -f "${dir}values.yaml" --set createSecrets=false \
               | kubeconform -strict -summary
             echo "::endgroup::"
           done

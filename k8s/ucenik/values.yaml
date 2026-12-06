@@ -10,16 +10,24 @@ image:
   # Empty = the chart's appVersion. A released chart (oci://.../ucenik:1.4.0)
   # has appVersion 1.4.0, so it runs the images tagged 1.4.0 - one version
   # number for templates and images. From this folder appVersion is `latest`;
-  # `make k8s-deploy VERSION=1.4.0` overrides it with --set-string image.tag.
+  # `make k8s-template VERSION=1.4.0` overrides it with --set-string image.tag.
   # The frontend uses the same tag: a release tags both images (deploy.yml).
   tag: ""
   # Empty = Kubernetes' default (Always for :latest, else IfNotPresent).
-  # Never = only use an image already on the node (make k8s-build).
+  # Never = only use an image already on the node, never pull.
   pullPolicy: ""
 
 # --- Secrets: never written here --------------------------------------------
-# Both are file contents, passed by the Makefile with --set-file from the
-# hand-provisioned, gitignored files in k8s/environments/<env>/.
+# true: the chart creates the Secrets `ucenik-secrets` and `ghcr-secret` from
+# the two file contents below (helm --set-file, e.g. `make k8s-template`).
+# false: the chart creates neither and the pods use Secrets with those names
+# that already exist in the namespace, made by hand with kubectl. Argo CD
+# uses false: it can't read files on the VPS (ucenik-k8s repo, README).
+createSecrets: true
+
+# Both are file contents, given with --set-file from the hand-provisioned,
+# gitignored files in k8s/environments/<env>/. Ignored when createSecrets
+# is false.
 
 # secrets.env (KEY=value lines) -> Secret `ucenik-secrets`
 secretsEnv: ""
@@ -85,7 +93,11 @@ config:
 # The frontend is built with NEXT_PUBLIC_API_URL=/api, a relative URL, so the
 # same image works on every host, and browser -> API is same-origin (no CORS).
 ingress:
-  className: nginx
+  # The IngressClass of the controller that should read this Ingress
+  # (`kubectl get ingressclass`). k3s ships Traefik, class `traefik`. A class
+  # no controller has means nobody serves the Ingress: every request gets the
+  # controller's plain-text "404 page not found" and ADDRESS stays empty.
+  className: traefik
   # No default: every environment sets its own.
   host: ""
   # Extra annotations on the Ingress (controller-specific settings).
@@ -99,12 +111,13 @@ ingress:
     secretName: ucenik-tls
   # The ingress controller's pods: the only thing allowed to connect to the
   # api and frontend (templates/network/allow-from-ingress-controller.yaml).
-  # ingress-nginx defaults; on k3s's Traefik it'd be namespace kube-system,
-  # label app.kubernetes.io/name: traefik.
+  # Must describe the same controller as className, or the controller finds
+  # the route but its connections time out (504). k3s's Traefik runs in
+  # kube-system:  kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik
   controller:
-    namespace: ingress-nginx
+    namespace: kube-system
     podLabels:
-      app.kubernetes.io/name: ingress-nginx
+      app.kubernetes.io/name: traefik
 
 # --- App Deployments -----------------------------------------------------------
 api:
