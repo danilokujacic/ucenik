@@ -19,8 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Create the non-root user first and run everything as them from here on -
 # files land with the right ownership as they're written (COPY --chown,
-# `uv sync` running as appuser), instead of a bulk `chown -R` at the end
-# walking the entire ~2.3GB model cache after the fact.
+# `uv sync` running as appuser), instead of a bulk `chown -R` at the end.
 RUN useradd --create-home --uid 1000 appuser
 WORKDIR /app
 RUN chown appuser:appuser /app
@@ -34,16 +33,24 @@ RUN uv sync --frozen --no-install-project --no-dev
 COPY --chown=appuser:appuser . .
 RUN uv sync --frozen --no-dev
 
-# HF cache lives under /app, already owned by appuser from WORKDIR setup above.
+# Where Hugging Face libraries cache downloads, owned by appuser (WORKDIR setup
+# above). Nothing is downloaded there at build time any more (see below).
 ENV HF_HOME=/app/.cache/huggingface
 
-# Pre-download the embedding model at build time, not at first request -
-# a cold container shouldn't depend on reaching Hugging Face at runtime.
-# See rag/embedder.py; ~2.3GB, baked into the image layer.
-RUN uv run python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
-
-# Same reasoning for the chunker's tokenizer (small, but same principle -
-# see rag/chunker.py).
+# The BGE-M3 weights (~2.3GB) are NOT in this image. Loading them here took
+# 2-4GB of RAM during the build and often killed it, and only one of the
+# four processes that run this image (embedding-service) ever needs them.
+# On the cluster they're placed on the node by hand and mounted into that
+# one pod (k8s/README.md, "The embedding model"); in local dev
+# `make embedding-service` downloads them into ~/.cache/huggingface on first
+# run. api and worker only call the service over HTTP (rag/embedder.py).
+#
+# The tokenizer IS baked in: api and worker load it at import time to size
+# chunks in tokens (rag/chunker.py). It's tokenizer files only, no weights and no
+# torch, so it costs neither RAM nor image size, and a cold container doesn't
+# need Hugging Face to start. Note it lands in ~/.cache/huggingface
+# (/home/appuser/...), not HF_HOME: chonkie's tokenizer backend, tokie,
+# ignores HF_HOME. ~40MB, peak RAM ~130MB.
 RUN uv run python -c "from chonkie import RecursiveChunker; RecursiveChunker(tokenizer='BAAI/bge-m3')"
 
 EXPOSE 8000

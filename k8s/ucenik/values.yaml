@@ -140,6 +140,13 @@ worker:
     limits: { cpu: "1", memory: 1Gi }
 
 embedding:
+  # Directory on the node holding BGE-M3 as a plain folder (config.json,
+  # model.safetensors, tokenizer files...). Put there by hand, once per node:
+  # the image has no weights (Dockerfile). Mounted read-only into the
+  # embedding-service pod only; api and worker reach the model over HTTP.
+  # Dev and prod run on the same node, so they share it. See k8s/README.md,
+  # "The embedding model".
+  modelHostPath: /var/lib/ucenik/models/bge-m3
   # The model alone is bigger than 1Gi: less and the pod is OOMKilled while loading.
   resources:
     requests: { cpu: 200m, memory: 2560Mi }

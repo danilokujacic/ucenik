@@ -55,6 +55,20 @@ spec:
         - configMapRef: { name: ucenik-config }
         env:
         {{- include "ucenik.secretEnv" (list "EMBEDDING_SERVICE_API_KEY" "EMBEDDING_SERVICE_API_KEY") | nindent 8 }}
+        # Load the model from the mounted folder, not by its Hub name. `env`
+        # wins over `envFrom`, so only this pod sees the path: api and worker
+        # keep EMBEDDING_MODEL=BAAI/bge-m3 from the ConfigMap, which their
+        # chunker needs to find the tokenizer baked into the image.
+        - name: EMBEDDING_MODEL
+          value: /models/bge-m3
+        # Never fall back to downloading 2.3GB from Hugging Face: a missing
+        # or broken model folder should fail the pod at startup, loudly.
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        volumeMounts:
+        - name: model
+          mountPath: /models/bge-m3
+          readOnly: true
         # Loading the model is slow. startupProbe allows up to 60 x 5s = 5min;
         # readiness/liveness only start after it passes.
         startupProbe:
@@ -71,3 +85,11 @@ spec:
           failureThreshold: 5
         resources:
           {{- toYaml .Values.embedding.resources | nindent 10 }}
+      volumes:
+      # A folder on the node, filled by hand (k8s/README.md, "The embedding
+      # model"). type: Directory = the pod won't start if it's missing,
+      # instead of Kubernetes silently creating an empty one.
+      - name: model
+        hostPath:
+          path: {{ .Values.embedding.modelHostPath }}
+          type: Directory

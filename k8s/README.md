@@ -352,6 +352,42 @@ neither Helm nor Argo tracks or prunes them. Only deleting the PVC, the
 namespace or the cluster loses it. On the VPS the volumes are set to
 `Retain`, so even a deleted PVC leaves its data on disk.
 
+### The embedding model (by hand, once per node)
+
+The backend image has no BGE-M3 weights: loading them during
+`docker build` took 2-4GB of RAM and killed builds. Instead the weights sit
+in a folder on the node, `embedding.modelHostPath`
+(`/var/lib/ucenik/models/bge-m3`), mounted read-only into
+`embedding-service` only. api and worker never touch it; they call the
+service over HTTP. Like the Secrets, this folder is not in git and not made
+by the chart: a new or reinstalled VPS needs it again.
+
+On the VPS, once (dev and prod share it):
+
+```bash
+sudo mkdir -p /var/lib/ucenik/models
+sudo chown "$USER" /var/lib/ucenik/models
+uvx --from huggingface_hub hf download BAAI/bge-m3 \
+  --revision 5617a9f61b028005a4858fdac845db406aefb181 \
+  --local-dir /var/lib/ucenik/models/bge-m3 \
+  --include "*.json" "1_Pooling/*" "pytorch_model.bin" "sentencepiece.bpe.model"
+sudo chmod -R a+rX /var/lib/ucenik/models   # the pod runs as uid 1000
+du -sh /var/lib/ucenik/models/bge-m3        # ~2.3G; a few MB = weights missing
+```
+
+- `--revision`: the commit local dev has been embedding with, so the VPS
+  produces the same vectors as what's already in Chroma. Different weights
+  give different vectors and quietly worse retrieval.
+- `--include`: only what sentence-transformers reads (the weights are
+  `pytorch_model.bin` at this revision). The repo also has ONNX copies,
+  ColBERT/sparse heads and images: several GB nobody here uses.
+
+The pod runs with `HF_HUB_OFFLINE=1`, so it never downloads anything. If
+the folder is missing, the pod stays in `ContainerCreating` and
+`kubectl describe pod` shows `hostPath type check failed`. If it's there but
+incomplete, the container crashes at startup and its log names the missing
+file.
+
 ## Moving from Kustomize (one time per cluster)
 
 Until December 2026 this was Kustomize, applied by an Argo CD Application
