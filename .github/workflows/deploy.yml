@@ -12,7 +12,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  HELM_VERSION: v4.3.2
 
 jobs:
   validate-tag:
@@ -129,10 +128,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: ${{ env.HELM_VERSION }}
+      # No setup-helm: this runner (the VPS) uses the helm installed there by
+      # hand. Fails here, with a clear message, if it's missing.
+      - name: Check Helm
+        run: helm version
 
       # Same check as k8s-validate.yml, again here because a tag can point at
       # a commit whose validate run hasn't finished (or failed).
